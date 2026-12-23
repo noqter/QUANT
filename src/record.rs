@@ -170,6 +170,11 @@ pub(super) fn message(en: bool, code: &str) -> String {
             "Zápis selhal. Zkontroluj místo na disku.",
             "Can't save. Check free disk space.",
         ),
+        "diskSlow" => tr(
+            en,
+            "Disk nestíhá zapisovat. Nahrávání skončilo, dokončuji už zachycenou část.",
+            "The disk can't keep up. Recording stopped. Saving the part already captured.",
+        ),
         "excludeFailed" => tr(
             en,
             "Windows nedokázal skrýt QUANT v záznamu. Vyber konkrétní okno nebo vypni vynechání QUANT.",

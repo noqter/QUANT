@@ -79,6 +79,46 @@ fn lum(col: [u8; 3]) -> f32 {
         })
         .sum()
 }
+/// Changes only the whitespace of valid JSON, so key order and long numbers stay as written.
+fn format_json(s: &str, pretty: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut depth = 0usize;
+    let (mut text, mut escaped) = (false, false);
+    let line = |out: &mut String, depth: usize| {
+        if pretty {
+            out.push('\n');
+            out.extend(std::iter::repeat_n("  ", depth));
+        }
+    };
+    for c in s.chars() {
+        if text {
+            out.push(c);
+            text = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+            continue;
+        }
+        if c.is_ascii_whitespace() {
+            continue;
+        }
+        if matches!(c, '}' | ']') {
+            depth = depth.saturating_sub(1);
+            if !out.ends_with(['{', '[']) {
+                line(&mut out, depth);
+            }
+        } else if out.ends_with(['{', '[']) {
+            line(&mut out, depth);
+        }
+        out.push(c);
+        match c {
+            '"' => text = true,
+            '{' | '[' => depth += 1,
+            ',' => line(&mut out, depth),
+            ':' if pretty => out.push(' '),
+            _ => {}
+        }
+    }
+    out
+}
 fn transform(id: &str, s: &str, m: &str, n: f64, en: bool) -> Option<String> {
     let mut lines: Vec<_> = s.lines().map(str::trim).filter(|s| !s.is_empty()).collect();
     let value = || {
@@ -123,7 +163,10 @@ fn transform(id: &str, s: &str, m: &str, n: f64, en: bool) -> Option<String> {
                         } else {
                             c.to_string()
                         };
-                        start = !c.is_alphanumeric();
+                        // An apostrophe inside a word does not start a new one.
+                        if !matches!(c, '\'' | '’') {
+                            start = !c.is_alphanumeric();
+                        }
                         a
                     })
                     .collect()
@@ -139,12 +182,8 @@ fn transform(id: &str, s: &str, m: &str, n: f64, en: bool) -> Option<String> {
             lines.join("\n")
         }
         "json" => {
-            let data = serde_json::from_str::<V>(s).ok()?;
-            if m == "Minify" {
-                data.to_string()
-            } else {
-                serde_json::to_string_pretty(&data).ok()?
-            }
+            serde_json::from_str::<serde::de::IgnoredAny>(s).ok()?;
+            format_json(s, m != "Minify")
         }
         "b64" => {
             if m == "Decode" {
@@ -1986,6 +2025,27 @@ mod tests {
             ("lines", "a\nb\na", "Unique", 0., "a\nb"),
             ("b64", "YQ==", "Decode", 0., "a"),
             ("json", " [7] ", "Minify", 0., "[7]"),
+            (
+                "case",
+                "don't STOP, it’s 'fine'",
+                "Abc",
+                0.,
+                "Don't Stop, It’s 'Fine'",
+            ),
+            (
+                "json",
+                r#"{"b": 12345678901234567890123, "a": [ ], "c": "x\" { : , y"}"#,
+                "Minify",
+                0.,
+                r#"{"b":12345678901234567890123,"a":[],"c":"x\" { : , y"}"#,
+            ),
+            (
+                "json",
+                r#"{"b":[1,{}],"a":null}"#,
+                "Pretty",
+                0.,
+                "{\n  \"b\": [\n    1,\n    {}\n  ],\n  \"a\": null\n}",
+            ),
             ("urlencode", "x& y", "Encode", 0., "x%26%20y"),
             ("color", "255,0,9", "", 0., "#FF0009 · rgb(255, 0, 9)"),
             (
@@ -2010,6 +2070,7 @@ mod tests {
                 .contains("1000 KB")
         );
         assert!(transform("b64", "??", "Decode", 0., true).is_none());
+        assert!(transform("json", "{\"a\":1,}", "Pretty", 0., true).is_none());
     }
 }
 

@@ -694,7 +694,7 @@ impl Panel {
         self.devices.sort_by_key(|(ip, name)| {
             let name = name.to_ascii_lowercase();
             (
-                ["virtual", "vpn", "vmware", "wsl", "hyper-v", "tailscale"]
+                ["virtual", "vethernet", "vpn", "vmware", "wsl", "hyper-v", "tailscale"]
                     .iter()
                     .any(|s| name.contains(s)),
                 !ip.starts_with("192.168."),
@@ -781,6 +781,7 @@ impl App {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
             let state = &share.state;
             let secs = state.seconds();
+            firewall::hint(ui, en, firewall::Listener::Transfer);
             let size = if small {
                 (width * 0.49).min(160.)
             } else {

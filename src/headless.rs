@@ -812,6 +812,37 @@ fn hover_texts(app: &mut App, pt: Pos2, frames: usize) -> Vec<String> {
         .collect()
 }
 #[test]
+fn windows_light_mode_keeps_the_dark_look() {
+    use eframe::egui::Theme;
+    for system in [Theme::Light, Theme::Dark] {
+        let ctx = Context::default();
+        layout::theme(&ctx);
+        look::apply(&ctx, &Default::default());
+        // Windows reports its theme only with the first frame.
+        let _ = ctx.run(
+            RawInput {
+                system_theme: Some(system),
+                ..Default::default()
+            },
+            |_| {},
+        );
+        let style = ctx.style();
+        let v = &style.visuals;
+        assert!(v.dark_mode, "{system:?}");
+        assert_eq!(v.panel_fill, layout::BG);
+        for w in [
+            &v.widgets.inactive,
+            &v.widgets.hovered,
+            &v.widgets.active,
+            &v.widgets.open,
+        ] {
+            // Labels are nearly white, so every button must stay dark.
+            assert!(w.weak_bg_fill.r() < 60, "{system:?} {:?}", w.weak_bg_fill);
+        }
+        assert_eq!(style.animation_time, 0.13);
+    }
+}
+#[test]
 fn no_repeated_tooltips_on_visible_text() {
     for small in [true, false] {
         let mut a = mock();

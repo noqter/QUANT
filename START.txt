@@ -1,4 +1,4 @@
-QUANT 1.20.0  |  Windows 10 / 11 x64
+QUANT 1.20.2  |  Windows 10 / 11 x64
 
 CZ
 Rozbal celou složku QUANT do vlastního adresáře. Spusť QUANT.exe.

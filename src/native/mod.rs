@@ -280,9 +280,28 @@ impl Drop for MfScope {
         }
     }
 }
+/// Finds how much Media Foundation still holds in memory. Its throttling is off
+/// and its statistics leave out the MP4 writer, so compare with the file size.
+/// Audio and headers grow the file as well. Measuring from the lowest
+/// difference so far keeps them from hiding a stall in a long recording.
+#[derive(Default)]
+struct Unwritten(i64);
+impl Unwritten {
+    fn update(&mut self, handed: u64, file: u64) -> usize {
+        let missing = handed as i64 - file as i64;
+        self.0 = self.0.min(missing);
+        (missing - self.0) as usize
+    }
+}
 /// MP4 through the Media Foundation sink writer: the encoded video is passed
 /// through, PCM goes to the Windows AAC encoder. No external process.
 struct Sink {
+    path: PathBuf,
+    unwritten: Unwritten,
+    /// Video bytes given to the writer, and how many it had not saved.
+    handed: u64,
+    checked: u64,
+    backlog: usize,
     writer: mf::IMFSinkWriter,
     video: u32,
     audio: Option<u32>,
@@ -409,6 +428,11 @@ impl Sink {
             };
             let (writer, video, audio) = make().map_err(err)?;
             Ok(Self {
+                path: path.into(),
+                unwritten: Default::default(),
+                handed: 0,
+                checked: 0,
+                backlog: 0,
                 writer,
                 video,
                 audio,
@@ -423,6 +447,14 @@ impl Sink {
     fn video(&mut self, frame: Frame) -> Result<()> {
         if let Some(prev) = self.pending.replace(frame) {
             self.write(&prev, self.pending.as_ref().unwrap().ms)?;
+            self.handed += prev.data.len() as u64;
+            // Once per megabyte is enough and costs nothing noticeable.
+            if self.handed - self.checked >= 1024 * 1024
+                && let Ok(file) = fs::metadata(&self.path)
+            {
+                self.checked = self.handed;
+                self.backlog = self.unwritten.update(self.handed, file.len());
+            }
         }
         Ok(())
     }
@@ -517,16 +549,40 @@ enum Rec {
     Audio(Vec<u8>),
     End(u64),
 }
+impl Rec {
+    fn bytes(&self) -> usize {
+        size_of::<Self>()
+            + match self {
+                Rec::Video(f) => f.data.len(),
+                Rec::Audio(p) => p.len(),
+                Rec::End(_) => 0,
+            }
+    }
+}
+/// Most memory one recording may hold while the disk is behind. This is about
+/// 13 s at the highest bitrate and minutes at the usual ones.
+const BACKLOG: usize = 256 * 1024 * 1024;
+/// Bytes captured but not written yet: in the channel and in Media Foundation.
+#[derive(Default)]
+struct Backlog {
+    channel: AtomicUsize,
+    sink: AtomicUsize,
+}
 /// A manual recording, written on its own thread as the frames arrive. The
 /// file keeps a .part suffix until it is complete.
 struct Recorder {
     tx: mpsc::Sender<Rec>,
+    backlog: Arc<Backlog>,
+    /// The disk fell behind by more than BACKLOG. Nothing more is accepted.
+    behind: bool,
     done: thread::JoinHandle<Result<PathBuf>>,
     audio_at: u64,
 }
 impl Recorder {
     fn start(folder: PathBuf, cfg: Options, size: (u32, u32), hevc: bool, origin: u64) -> Self {
         let (tx, rx) = mpsc::channel::<Rec>();
+        let backlog = Arc::new(Backlog::default());
+        let load = backlog.clone();
         let app = if cfg.name_app { front_app() } else { String::new() };
         let done = thread::spawn(move || {
             let name = format!("QUANT Recording {app}{}", stamp());
@@ -547,6 +603,7 @@ impl Recorder {
                 let mut sink = None::<Sink>;
                 let mut end = origin;
                 for msg in rx {
+                    let bytes = msg.bytes();
                     match msg {
                         Rec::Video(f) => {
                             if sink.is_none() {
@@ -569,6 +626,9 @@ impl Recorder {
                         }
                         Rec::End(ms) => end = end.max(ms),
                     }
+                    load.sink
+                        .store(sink.as_ref().map_or(0, |s| s.backlog), Ordering::Relaxed);
+                    load.channel.fetch_sub(bytes, Ordering::Relaxed);
                 }
                 sink.ok_or("warming")?.finish(end)?;
                 fs::rename(&part, &target).map_err(err)?;
@@ -581,15 +641,42 @@ impl Recorder {
         });
         Self {
             tx,
+            backlog,
+            behind: false,
             done,
             audio_at: origin,
         }
     }
+    /// False when the writer has ended or is too far behind. A dropped frame
+    /// would break the ones that depend on it, so the recording must then close.
+    fn push(&mut self, msg: Rec) -> bool {
+        let bytes = msg.bytes();
+        let held = self.backlog.channel.load(Ordering::Relaxed)
+            + self.backlog.sink.load(Ordering::Relaxed);
+        self.behind |= held + bytes > BACKLOG;
+        if self.behind {
+            return false;
+        }
+        self.backlog.channel.fetch_add(bytes, Ordering::Relaxed);
+        self.tx.send(msg).is_ok()
+    }
     /// Finalize in the background so the replay keeps capturing meanwhile.
     fn close(self, h: &Hub, end: u64) {
+        self.backlog
+            .channel
+            .fetch_add(Rec::End(end).bytes(), Ordering::Relaxed);
         let _ = self.tx.send(Rec::End(end));
         drop(self.tx);
-        h.0.lock().unwrap().saving += 1;
+        {
+            let mut s = h.0.lock().unwrap();
+            s.saving += 1;
+            if self.behind {
+                s.error = "diskSlow".into();
+            }
+        }
+        if self.behind {
+            super::report_save(h, &Err("diskSlow".into()));
+        }
         let hub = h.clone();
         let done = self.done;
         thread::spawn(move || {
@@ -789,8 +876,10 @@ pub(super) fn run(
                         cues::play(Cue::Start);
                     }
                 }
-                if let Some(r) = &recorder {
-                    failed |= r.tx.send(Rec::Video(frame.clone())).is_err();
+                if let Some(r) = &mut recorder
+                    && !failed
+                {
+                    failed = !r.push(Rec::Video(frame.clone()));
                 }
                 if replay {
                     ring.push(
@@ -806,12 +895,13 @@ pub(super) fn run(
             }
             if let Some(r) = &mut recorder
                 && mic.is_some()
+                && !failed
             {
                 let a = audio.lock().unwrap();
                 if a.next > r.audio_at {
                     let block = pcm(&a.packets, r.audio_at, a.next);
                     r.audio_at = a.next;
-                    failed |= r.tx.send(Rec::Audio(block)).is_err();
+                    failed = !r.push(Rec::Audio(block));
                 }
             }
             if recorder.is_some() && (!recording || failed) {
@@ -956,6 +1046,102 @@ mod tests {
         }
         assert!(r.bytes <= 1500 && r.items.front().unwrap().key);
     }
+    fn stalled() -> (Recorder, mpsc::Receiver<Rec>) {
+        let (tx, rx) = mpsc::channel();
+        let recorder = Recorder {
+            tx,
+            backlog: Default::default(),
+            behind: false,
+            done: thread::spawn(|| Ok(PathBuf::from("part.mp4"))),
+            audio_at: 0,
+        };
+        (recorder, rx)
+    }
+    #[test]
+    fn a_stalled_disk_stops_the_recording_at_the_limit() {
+        // One shared megabyte stands for every frame, so the test stays small.
+        let data = Arc::new(vec![0u8; 1024 * 1024]);
+        let frame = |ms| {
+            Rec::Video(Frame {
+                ms,
+                key: false,
+                data: data.clone(),
+            })
+        };
+        let (mut recorder, rx) = stalled();
+        let accepted = (0..1000).take_while(|&ms| recorder.push(frame(ms))).count();
+        assert!((200..256).contains(&accepted), "{accepted}");
+        assert!(recorder.behind);
+        // A later small block must not slip in behind the missing frame.
+        assert!(!recorder.push(Rec::Audio(vec![0; 192])));
+        assert!(rx.try_iter().map(|m| m.bytes()).sum::<usize>() <= BACKLOG);
+        let hub = Hub::default();
+        recorder.close(&hub, 1000);
+        let until = Instant::now() + Duration::from_secs(5);
+        while hub.view().saving > 0 && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let view = hub.view();
+        assert_eq!((view.error.as_str(), view.saving), ("diskSlow", 0));
+
+        // Data already handed to Media Foundation counts too.
+        let (mut recorder, _rx) = stalled();
+        assert!(recorder.push(frame(0)));
+        recorder.backlog.sink.store(BACKLOG, Ordering::Relaxed);
+        assert!(!recorder.push(frame(1)) && recorder.behind);
+    }
+    #[test]
+    fn unwritten_counts_only_what_the_file_is_missing() {
+        const MB: u64 = 1024 * 1024;
+        let mut u = Unwritten::default();
+        // Audio also grows the file. It must not hide a later stall.
+        for n in 1..=500 {
+            assert_eq!(u.update(n * MB, n * MB + n * MB / 4), 0);
+        }
+        let stopped = 625 * MB;
+        assert_eq!(u.update(600 * MB, stopped), 100 * MB as usize);
+        assert_eq!(u.update(700 * MB, stopped), 200 * MB as usize);
+        // The disk catches up.
+        assert_eq!(u.update(701 * MB, stopped + 201 * MB), 0);
+    }
+    #[test]
+    #[ignore = "Uses the Windows encoder and writes 200 MB to the temporary folder"]
+    fn a_working_disk_never_trips_the_limit() {
+        let cfg = Options {
+            encoder: "cpu".into(),
+            fps: 30,
+            ..Default::default()
+        };
+        let mut encoder = Encoder::open(&cfg, 640).unwrap();
+        assert!(encoder.frame(true, false, 0).unwrap());
+        let mut frame = encoder.packet().unwrap();
+        // Filler data keeps the stream valid and makes every frame 1 MB.
+        let mut data = frame.data.to_vec();
+        data.extend([0, 0, 0, 1, 12]);
+        data.resize(1024 * 1024, 0xff);
+        data.push(0x80);
+        frame.data = Arc::new(data);
+        let dir = tempfile::tempdir().unwrap();
+        let mut recorder = Recorder::start(dir.path().into(), cfg, (640, 360), false, 0);
+        for i in 0..200 {
+            let next = Frame {
+                ms: i * 33,
+                ..frame.clone()
+            };
+            assert!(recorder.push(Rec::Video(next)), "{i}");
+            // The MP4 writer interleaves, so it holds video until sound arrives.
+            assert!(recorder.push(Rec::Audio(vec![0; 33 * 192])), "{i}");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let load = recorder.backlog.clone();
+        drop(recorder.tx);
+        let path = recorder.done.join().unwrap().unwrap();
+        let held = load.sink.load(Ordering::Relaxed);
+        println!("held {} MB", held >> 20);
+        assert!(held < 64 * 1024 * 1024, "{held}");
+        assert_eq!(load.channel.load(Ordering::Relaxed), 0);
+        assert!(fs::metadata(path).unwrap().len() > 199 * 1024 * 1024);
+    }
     fn roundtrip(encoder: &str, preset: &str, full: bool) {
         let cfg = Options {
             fps: 15,
@@ -1079,16 +1265,16 @@ mod tests {
         };
         let mut encoder = Encoder::open(&cfg, 640).unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let recorder = Recorder::start(dir.path().into(), cfg, (640, 360), false, 0);
+        let mut recorder = Recorder::start(dir.path().into(), cfg, (640, 360), false, 0);
         // Static seconds use one keyframe each. Motion resumes at the end.
         for ms in [0, 1000, 2000, 2033, 2067, 2100, 2133, 2167] {
             assert!(encoder.frame(ms % 1000 == 0, false, ms).unwrap());
             while let Some(frame) = encoder.packet() {
-                recorder.tx.send(Rec::Video(frame)).unwrap();
+                assert!(recorder.push(Rec::Video(frame)));
             }
         }
-        recorder.tx.send(Rec::Audio(vec![0; 2200 * 192])).unwrap();
-        recorder.tx.send(Rec::End(2200)).unwrap();
+        assert!(recorder.push(Rec::Audio(vec![0; 2200 * 192])));
+        assert!(recorder.push(Rec::End(2200)));
         drop(recorder.tx);
         let path = recorder.done.join().unwrap().unwrap();
         let probe = quant::engine::hidden(Command::new(tool("ffprobe.exe")))

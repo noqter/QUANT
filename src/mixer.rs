@@ -1894,13 +1894,13 @@ mod gain_tests {
         assert_eq!(p.requested(20.).unwrap().extra, 0.);
         let soft = Plan::current(SOFTWARE_ONLY, None, None);
         assert_eq!(soft.requested(500.).unwrap().extra, 500.);
-        let g = crate::win::sound::MicGain::new(MAX_DB);
+        let g = crate::sound::MicGain::new(MAX_DB);
         assert_eq!(g.sample(0.), 0.);
         assert_eq!(g.sample(f32::NAN), 0.);
         for x in [f32::MIN_POSITIVE, 1e-30, 0.5, -1.] {
             assert!(g.sample(x).abs() <= 1.);
         }
-        assert_eq!(crate::win::sound::MicGain::new(0.).sample(0.3), 0.3);
+        assert_eq!(crate::sound::MicGain::new(0.).sample(0.3), 0.3);
     }
     #[test]
     fn input_validation_and_rounding() {

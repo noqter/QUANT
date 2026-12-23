@@ -17,13 +17,13 @@ The build produces `QUANT.exe`. Compilation works without the optional runtime f
 
 ## Restore runtime files
 
-Install the [official Windows release for 1.20.0](https://github.com/noqter/QUANT/releases/tag/v1.20.0) for the current user. Exit QUANT from the tray before starting your local build. The following command reads the installed tools from `%LOCALAPPDATA%\Programs\QUANT\tools` and copies them into the checkout after verifying their SHA-256 hashes.
+Install the [official Windows release for 1.20.2](https://github.com/noqter/QUANT/releases/tag/v1.20.2) for the current user. Exit QUANT from the tray before starting your local build. The following command reads the installed tools from `%LOCALAPPDATA%\Programs\QUANT\tools` and copies them into the checkout after verifying their SHA-256 hashes.
 
 ```powershell
 .\restore-tools.ps1 -Installed
 ```
 
-If you already have the matching portable package, you can instead run `.\restore-tools.ps1 -Archive .\QUANT-1.20.0-Windows-x64.zip`. GitHub's automatic source ZIP contains source files only. A hash mismatch stops the restore without overwriting an existing tool.
+If you already have the matching portable package, you can instead run `.\restore-tools.ps1 -Archive .\QUANT-1.20.2-Windows-x64.zip`. GitHub's automatic source ZIP contains source files only. A hash mismatch stops the restore without overwriting an existing tool.
 
 ## Verify the build
 
@@ -43,7 +43,7 @@ For the portable ZIP, install the x64 MSVC redistributable files in Visual Studi
 ```powershell
 wix extension add WixToolset.Bal.wixext/4.0.6
 .\portable.ps1
-.\installer\build.ps1 -Archive .\dist\QUANT-1.20.0-Windows-x64.zip
+.\installer\build.ps1 -Archive .\dist\QUANT-1.20.2-Windows-x64.zip
 ```
 
 Follow the [security checklist](../SECURITY.md) before sharing changes. Use `sestavit.ps1` for release builds so Rust remaps local paths. If the packaging check detects a profile path in QUANT.exe, review the build flags and rebuild.

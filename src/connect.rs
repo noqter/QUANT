@@ -632,6 +632,7 @@ impl Panel {
                         ),
                     );
                 }
+                firewall::hint(ui, en, firewall::Listener::Bridge);
                 pairing(ui, en, qr, &link.url, &link.fingerprint);
             } else if link.ready {
                 if !link.obs.is_empty() {

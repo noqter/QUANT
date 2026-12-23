@@ -406,7 +406,7 @@ struct Desktop {
     // Sources.
     ComPtr<IDXGIOutputDuplication> dup;
     RECT bounds{};
-    bool held = false;
+    HRESULT released = S_OK;
     HWND window = nullptr;
     wdx::Direct3D11::IDirect3DDevice runtime{nullptr};
     wgc::Direct3D11CaptureFramePool pool{nullptr};
@@ -448,7 +448,6 @@ struct Desktop {
         if (session) session.Close();
         if (pool) pool.Close();
         session = nullptr; pool = nullptr; runtime = nullptr;
-        if (held) dup->ReleaseFrame();
         if (mf) MFShutdown();
         if (com) CoUninitialize();
     }
@@ -695,12 +694,17 @@ struct Desktop {
         }
         DXGI_OUTDUPL_FRAME_INFO frame{};
         ComPtr<IDXGIResource> resource;
-        // Keep ownership between ticks to avoid redundant desktop updates.
-        if (held) { held = false; checkDesktop(dup->ReleaseFrame()); }
+        // A display change may already show when the last frame was returned.
+        checkDesktop(released);
         HRESULT hr = dup->AcquireNextFrame(have ? 0 : 50, &frame, &resource);
         if (hr == DXGI_ERROR_WAIT_TIMEOUT) return have && (key || repeat);
         checkDesktop(hr);
-        held = true;
+        // Give the frame back as soon as it is copied. Windows collects new frames
+        // only meanwhile, so releasing at the next tick lost every second one.
+        struct Release {
+            Desktop& d;
+            ~Release() { d.released = d.dup->ReleaseFrame(); }
+        } release{*this};
         if (have && !frame.LastPresentTime.QuadPart) {
             if (!cursor || !frame.LastMouseUpdateTime.QuadPart) return key || repeat;
             uncover();

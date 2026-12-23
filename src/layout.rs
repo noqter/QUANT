@@ -32,6 +32,9 @@ pub fn tr(en: bool, c: &'static str, e: &'static str) -> &'static str {
     if en { e } else { c }
 }
 pub fn theme(ctx: &Context) -> HashMap<String, TextureHandle> {
+    // QUANT has only a dark look. Without this egui follows Windows and replaces
+    // the style below with its own light one, under the same white labels.
+    ctx.set_theme(eframe::egui::Theme::Dark);
     let mut fonts = FontDefinitions::default();
     let mut style = Style::default();
     for (family, name, path) in [
