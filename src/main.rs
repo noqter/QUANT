@@ -604,6 +604,7 @@ impl App {
                     x: v[0].as_i64().unwrap() as _,
                     y: v[1].as_i64().unwrap() as _,
                     delay: self.p.plan.interval,
+                    button: None,
                 }),
                 "click-count" => self.click_session.countdown = v.as_u64().unwrap_or(0),
                 "click-progress" => self.click_session.done = v.as_u64().unwrap_or(0),

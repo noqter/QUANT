@@ -483,11 +483,13 @@ fn preview() {
                         x: 218,
                         y: 782,
                         delay: 125,
+                        button: None,
                     },
                     clicker::Point {
                         x: -1410,
                         y: 1063,
                         delay: 250,
+                        button: Some(clicker::Button::Right),
                     },
                 ]
             } else {

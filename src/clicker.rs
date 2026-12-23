@@ -34,6 +34,41 @@ pub struct Point {
     pub x: i32,
     pub y: i32,
     pub delay: u32,
+    /// Button for this step. `None` uses the plan button.
+    #[serde(default)]
+    pub button: Option<Button>,
+}
+#[derive(Deserialize, Clone, Copy, Serialize, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Button {
+    #[default]
+    Left,
+    Right,
+    Middle,
+}
+impl Button {
+    pub fn parse(v: &str) -> Self {
+        match v {
+            "right" => Self::Right,
+            "middle" => Self::Middle,
+            _ => Self::Left,
+        }
+    }
+    /// The next button when the user selects the step button again.
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Middle,
+            Self::Middle => Self::Left,
+        }
+    }
+    pub fn label(self, en: bool) -> &'static str {
+        match self {
+            Self::Left => "L",
+            Self::Right => if en { "R" } else { "P" },
+            Self::Middle => "M",
+        }
+    }
 }
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Plan {
@@ -56,6 +91,10 @@ impl Plan {
             return Err("invalid".into());
         }
         Ok(())
+    }
+    /// Button for one step: the point button, else the plan button.
+    pub fn button_for(&self, point: Option<Point>) -> Button {
+        point.and_then(|p| p.button).unwrap_or_else(|| Button::parse(&self.button))
     }
     fn step(&self, i: u64) -> (Option<Point>, u32) {
         let point = self
@@ -92,7 +131,7 @@ fn cursor() -> Result<POINT> {
     }
     Ok(p)
 }
-fn click(point: Option<Point>, button: &str) -> Result<()> {
+fn click(point: Option<Point>, button: Button) -> Result<()> {
     let target = match point {
         Some(p) => POINT { x: p.x, y: p.y },
         None => cursor()?,
@@ -117,9 +156,9 @@ fn click(point: Option<Point>, button: &str) -> Result<()> {
             return Ok(());
         }
         let (a, b) = match button {
-            "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
-            "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
-            _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+            Button::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            Button::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+            Button::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
         };
         let pair = [a, b].map(|flags| INPUT {
             r#type: INPUT_MOUSE,
@@ -152,9 +191,10 @@ fn run(app: &AppHandle, p: &Plan) -> Result<()> {
     let mut i = 0;
     while !stopped() && (total == 0 || i < total) {
         let (pt, delay) = p.step(i);
-        click(pt, &p.button)?;
+        let button = p.button_for(pt);
+        click(pt, button)?;
         if p.double && pause(65) {
-            click(pt, &p.button)?;
+            click(pt, button)?;
         }
         i += 1;
         let _ = app.emit("click-progress", i);
@@ -228,11 +268,13 @@ mod tests {
                 x: -500,
                 y: 9,
                 delay: 125,
+                button: None,
             },
             Point {
                 x: 300,
                 y: 4,
                 delay: 600,
+                button: None,
             },
         ];
         assert_eq!(
@@ -248,5 +290,34 @@ mod tests {
         assert_eq!(p.total(), 0);
         p.points[1].delay = 0;
         assert!(p.validate().is_err());
+    }
+    #[test]
+    fn each_step_can_pick_its_own_button() {
+        let mut p = Plan {
+            points: vec![None, Some(Button::Right), None]
+                .into_iter()
+                .map(|b| Point {
+                    x: 1,
+                    y: 2,
+                    delay: 100,
+                    button: b,
+                })
+                .collect(),
+            button: "left".into(),
+            interval: 100,
+            cycles: 0,
+            countdown: 3,
+            double: false,
+        };
+        assert_eq!(p.button_for(p.step(0).0), Button::Left);
+        assert_eq!(p.button_for(p.step(1).0), Button::Right);
+        assert_eq!(p.button_for(None), Button::Left);
+        p.button = "right".into();
+        assert_eq!(p.button_for(p.step(0).0), Button::Right);
+        assert_eq!(p.button_for(p.step(1).0), Button::Right);
+        p.points[2].button = Some(Button::Left);
+        assert_eq!(p.button_for(p.step(2).0), Button::Left);
+        assert_eq!(Button::Right.toggle(), Button::Middle);
+        assert_eq!(Button::Left.toggle(), Button::Right);
     }
 }

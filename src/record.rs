@@ -1944,7 +1944,7 @@ impl App {
                 if small {
                     ""
                 } else {
-                    t("Tlačítko myši", "Mouse button")
+                    t("Výchozí tlačítko myši", "Default mouse button")
                 },
                 &mut p.button,
                 &[
@@ -2033,6 +2033,7 @@ impl App {
         });
         let mut edit = None;
         let n = p.points.len();
+        let default_button = clicker::Button::parse(&p.button);
         for (i, pt) in p.points.iter_mut().enumerate() {
             let r = ui
                 .allocate_space(vec2(ui.available_width(), if small { 30. } else { 38. }))
@@ -2054,6 +2055,17 @@ impl App {
                 }
                 end -= b + 4.;
             }
+            let current = pt.button.unwrap_or(default_button);
+            if place(ui, r.with_min_x(end - b).with_max_x(end), Button::new(current.label(en)))
+                .on_hover_text(t(
+                    "Tlačítko myši pro tento bod",
+                    "Mouse button for this step",
+                ))
+                .clicked()
+            {
+                pt.button = Some(current.toggle());
+            }
+            end -= b + 4.;
             let delay = r
                 .with_max_x(end)
                 .with_min_x(end - if small { 76. } else { 112. });
