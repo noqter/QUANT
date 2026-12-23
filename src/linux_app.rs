@@ -27,16 +27,30 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "linux/apps.rs"]
+mod apps;
+#[path = "linux/audio.rs"]
+mod audio;
+#[path = "linux/clicker.rs"]
+mod clicker;
+#[path = "linux/colour.rs"]
+mod colour;
 #[path = "linux/connect.rs"]
 mod connect;
 #[path = "linux/disk.rs"]
 mod disk;
+#[path = "linux/input.rs"]
+mod input;
+#[path = "linux/limiter.rs"]
+mod limiter;
 #[path = "linux/narration.rs"]
 mod narration;
 #[path = "linux/phone.rs"]
 mod phone;
 #[path = "linux/restore.rs"]
 mod restore;
+#[path = "linux/screen.rs"]
+mod screen;
 #[path = "linux/share.rs"]
 mod share;
 #[path = "linux/sorter.rs"]
@@ -73,6 +87,30 @@ fn cache_dir() -> PathBuf {
         .join("QUANT")
 }
 
+/// X11 clipboards vanish with their owner, so one stays open with the app.
+fn clipboard<T>(
+    f: impl FnOnce(&mut arboard::Clipboard) -> std::result::Result<T, arboard::Error>,
+) -> Result<T> {
+    static OPEN: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
+    let mut slot = OPEN.lock().unwrap();
+    if slot.is_none() {
+        *slot = Some(arboard::Clipboard::new().map_err(engine::err)?);
+    }
+    f(slot.as_mut().unwrap()).map_err(engine::err)
+}
+fn copy_text(text: &str) -> Result<()> {
+    clipboard(|c| c.set_text(text))
+}
+fn copy_image(img: &image::RgbaImage) -> Result<()> {
+    clipboard(|c| {
+        c.set_image(arboard::ImageData {
+            width: img.width() as _,
+            height: img.height() as _,
+            bytes: img.as_raw().into(),
+        })
+    })
+}
+
 fn default_folder() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -93,6 +131,11 @@ struct Prefs {
     mobile: connect::Settings,
     narration: narration::Settings,
     sorter: sorter::Config,
+    audio: audio::Settings,
+    clicker: clicker::Plan,
+    colour: colour::Settings,
+    limiter: limiter::Settings,
+    screen: screen::Settings,
 }
 
 impl Default for Prefs {
@@ -107,6 +150,11 @@ impl Default for Prefs {
             mobile: connect::Settings::default(),
             narration: narration::Settings::default(),
             sorter: sorter::Config::default(),
+            audio: audio::Settings::default(),
+            clicker: clicker::Plan::default(),
+            colour: colour::Settings::default(),
+            limiter: limiter::Settings::default(),
+            screen: screen::Settings::default(),
         }
     }
 }
@@ -169,61 +217,16 @@ fn catalog(en: bool) -> Vec<Tool> {
         .collect()
 }
 
-/// Tools the Linux build can run today. Everything else stays visible in the
-/// catalog so the two builds list the same 99 tools.
+/// Every tool in the shared catalog has a Linux implementation. A new kind
+/// added on Windows stays visible here and says that it is not ported yet.
 fn supported(t: &Tool) -> bool {
-    match t.kind.as_str() {
-        "file" | "url" | "quick" | "studio" | "finder" | "text" | "duplicate" | "phone"
-        | "share" | "sorter" | "disk" | "narration" | "wificam" | "clipboard" | "restore"
-        | "translate" | "ocr" => true,
-        _ => false,
-    }
-}
-
-fn unsupported_reason(kind: &str, en: bool) -> String {
-    let why = match kind {
-        "capture" | "clipping" | "screenshot" => tr(
-            en,
-            "vyžaduje Windows Graphics Capture a Media Foundation",
-            "needs Windows Graphics Capture and Media Foundation",
-        ),
-        "display" => tr(
-            en,
-            "vyžaduje Windows API pro nastavení monitoru",
-            "needs Windows display APIs",
-        ),
-        "mixer" | "microphone" | "voice" => {
-            tr(en, "vyžaduje WASAPI a Windows audio", "needs WASAPI audio")
-        }
-        "wifimic" | "touchpad" | "second" | "speaker" => tr(
-            en,
-            "mobilní přenos a virtuální zařízení zatím nejsou portované",
-            "phone bridge and virtual devices are not ported yet",
-        ),
-        "clicker" => tr(
-            en,
-            "vyžaduje Windows vstupní API",
-            "needs Windows input APIs",
-        ),
-        "uninstall" | "limiter" => tr(
-            en,
-            "vyžaduje Windows API pro soubory a registry",
-            "needs Windows file and registry APIs",
-        ),
-        _ => tr(
-            en,
-            "zatím není v linuxové verzi dostupný",
-            "is not available in the Linux build yet",
-        ),
-    };
-    format!(
-        "{} {}.",
-        tr(
-            en,
-            "Tento nástroj není v linuxové verzi dostupný:",
-            "This tool is not available in the Linux build:"
-        ),
-        why
+    matches!(
+        t.kind.as_str(),
+        "file" | "url" | "quick" | "studio" | "finder" | "text" | "duplicate" | "phone" | "share"
+            | "sorter" | "disk" | "narration" | "wificam" | "clipboard" | "restore" | "translate"
+            | "ocr" | "capture" | "clipping" | "screenshot" | "mixer" | "microphone" | "voice"
+            | "wifimic" | "touchpad" | "second" | "speaker" | "clicker" | "display" | "uninstall"
+            | "limiter"
     )
 }
 
@@ -777,6 +780,13 @@ struct LinuxApp {
     sorter: sorter::Panel,
     disk: disk::Panel,
     vision: vision::Panel,
+    apps: apps::Panel,
+    audio: audio::Panel,
+    clicker: clicker::Panel,
+    colour: colour::Panel,
+    limiter: limiter::Panel,
+    hub: screen::Hub,
+    shot: screen::Shot,
 }
 
 impl LinuxApp {
@@ -790,6 +800,9 @@ impl LinuxApp {
         let items = catalog(p.en);
         let (tx, rx) = std::sync::mpsc::channel();
         let deps = engine::dependencies();
+        let hub = screen::Hub::new(ctx, &p.screen, &p.folder, p.en);
+        let mut colour = colour::Panel::default();
+        colour.restore(&p.colour);
         Self {
             items,
             icons: icons(ctx),
@@ -822,6 +835,13 @@ impl LinuxApp {
             sorter: sorter::Panel::default(),
             disk: disk::Panel::default(),
             vision: vision::Panel::default(),
+            apps: apps::Panel::default(),
+            audio: audio::Panel::default(),
+            clicker: clicker::Panel::default(),
+            colour,
+            limiter: limiter::Panel::default(),
+            hub,
+            shot: screen::Shot::default(),
         }
     }
 
@@ -1323,7 +1343,11 @@ impl LinuxApp {
         }
         if !ok {
             ui.add_space(10.);
-            ui.colored_label(RED, unsupported_reason(&t.kind, en));
+            ui.colored_label(RED, tr(
+                    en,
+                    "Tento nástroj zatím není v linuxové verzi dostupný.",
+                    "This tool is not available in the Linux build yet.",
+                ));
             return;
         }
         if let Some(missing) = self.deps.get(t.id.as_str()).filter(|v| !v.is_empty()) {
@@ -1359,7 +1383,22 @@ impl LinuxApp {
                     .ui(ui, en, &folder, &mut self.p.phone_ip, &mut self.notice);
             }
             "share" => self.share.ui(ui, en, &mut self.notice),
-            "wificam" | "clipboard" => {
+            "capture" | "clipping" => {
+                self.hub
+                    .ui(ui, en, t.kind == "clipping", &mut self.p.screen);
+            }
+            "screenshot" => {
+                self.shot
+                    .ui(ui, en, &self.p.folder, &mut self.hub, &mut self.p.screen);
+            }
+            "mixer" => self.audio.mixer(ui, en),
+            "microphone" => self.audio.microphone(ui, en, &mut self.p.audio),
+            "voice" => self.audio.voice(ui, en, &mut self.p.audio),
+            "clicker" => self.clicker.ui(ui, en, &mut self.p.clicker),
+            "display" => self.colour.ui(ui, en, &mut self.p.colour),
+            "uninstall" => self.apps.ui(ui, en),
+            "limiter" => self.limiter.ui(ui, en, &mut self.p.limiter),
+            "wificam" | "clipboard" | "wifimic" | "touchpad" | "second" | "speaker" => {
                 self.connect.ui(ui, en, &t.kind, &mut self.p.mobile);
             }
             "restore" => self.restore.ui(ui, en, &self.p.folder),
@@ -2734,8 +2773,8 @@ impl LinuxApp {
                 env!("CARGO_PKG_VERSION"),
                 tr(
                     en,
-                    "Sdílí katalog, převodní engine a knihovnu s Windows verzí. Nástroje vázané na Windows (nahrávání obrazovky, WASAPI mixér, telefon, OCR, správce disků) zatím nejsou portované.",
-                    "Shares the catalog, conversion engine and library with the Windows version. Windows-only tools (screen recording, WASAPI mixer, phone bridge, OCR, disk tools) are not ported yet.",
+                    "Sdílí katalog, převodní engine a knihovnu s Windows verzí.",
+                    "Shares the catalog, conversion engine and library with the Windows version.",
                 )
             ))
             .size(12.)
@@ -3044,6 +3083,8 @@ impl LinuxApp {
         self.phone.expire(self.p.en);
         self.sorter.poll(ctx);
         self.disk.poll(self.p.en);
+        self.hub
+            .sync(ctx, &self.p.screen, &self.p.folder, self.p.en);
         if self.busy
             || self.dup.busy
             || self.share.active()
@@ -3052,10 +3093,13 @@ impl LinuxApp {
             || self.sorter.working()
             || self.disk.scanning()
             || self.disk.recycling()
+            || self.apps.active()
+            || self.clicker.active()
+            || self.shot.active()
         {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
-        if self.phone.sharing() {
+        if self.phone.sharing() || self.limiter.active() || self.audio.active() {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
         if self.narration.recording() || self.narration.measuring() {
@@ -3080,6 +3124,7 @@ impl LinuxApp {
         self.connect.idle();
         self.narration.idle();
         self.vision.idle();
+        self.audio.idle();
     }
 
     fn persist(&mut self) {
@@ -3098,6 +3143,10 @@ impl eframe::App for LinuxApp {
         self.paint(ctx);
         self.persist();
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.hub.quit();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3113,6 +3162,7 @@ fn print_help() {
            --list-tools           List catalog tools and Linux support status\n\
            --run <tool> <source> [option]\n\
                                   Run a tool without opening the window\n\
+           --trigger <action>     Control the running app: record, replay, clip, screenshot\n\
            --check-package        Verify catalog and runtime tools, exit 2 when incomplete\n\
            --version              Print the version\n\
            --help                 Show this help\n\
@@ -3301,6 +3351,17 @@ pub fn run() -> eframe::Result {
             "--check-package" => {
                 std::process::exit(if check_package() { 0 } else { 2 });
             }
+            limiter::ARGUMENT => std::process::exit(limiter::worker(&args[1..])),
+            "--trigger" => {
+                let action = args.get(1).map_or("", String::as_str);
+                std::process::exit(match screen::trigger(action) {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        1
+                    }
+                });
+            }
             "--run" => {
                 std::process::exit(run_cli(&args[1..]));
             }
@@ -3310,6 +3371,7 @@ pub fn run() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("QUANT")
+            .with_app_id("quant-linux")
             .with_inner_size([1040., 720.])
             .with_min_inner_size([720., 460.])
             .with_icon(logo()),
@@ -3341,7 +3403,6 @@ mod tests {
             assert!(icons.contains_key(&t.id), "missing icon for {}", t.id);
         }
         assert!(en.iter().any(|t| t.id == "mega" && supported(t)));
-        assert!(en.iter().any(|t| t.id == "capture" && !supported(t)));
         let linux = en.iter().filter(|t| supported(t)).count();
         assert!(linux >= 60, "only {linux} tools available on Linux");
     }
@@ -3423,10 +3484,10 @@ mod tests {
                 }
             })
             .unwrap_or_else(|| panic!("label {text:?} not found"));
-        ctx.run(raw(vec![egui::Event::PointerMoved(target)]), |ctx| {
+        let _ = ctx.run(raw(vec![egui::Event::PointerMoved(target)]), |ctx| {
             app.paint(ctx)
         });
-        ctx.run(
+        let _ = ctx.run(
             raw(vec![egui::Event::PointerButton {
                 pos: target,
                 button: egui::PointerButton::Primary,
@@ -3435,7 +3496,7 @@ mod tests {
             }]),
             |ctx| app.paint(ctx),
         );
-        ctx.run(
+        let _ = ctx.run(
             raw(vec![egui::Event::PointerButton {
                 pos: target,
                 button: egui::PointerButton::Primary,
@@ -3480,32 +3541,14 @@ mod tests {
         let run = |app: &mut LinuxApp| ctx.run(Default::default(), |ctx| app.paint(ctx));
         let out = run(&mut app);
         assert!(!out.shapes.is_empty(), "start screen must draw");
-        for id in [
-            "json",
-            "mega",
-            "ytvideo",
-            "finder",
-            "contrast",
-            "duplicate",
-            "qr",
-            "watch",
-            "voicesplit",
-            "capture",
-            "phone",
-            "filelink",
-            "sorter",
-            "disk",
-            "narration",
-            "wificam",
-            "clipboard",
-            "restore",
-            "translate",
-            "ocr",
-        ] {
-            let i = app.items.iter().position(|t| t.id == id).unwrap();
+        for i in 0..app.items.len() {
+            let id = app.items[i].id.clone();
             app.select_tool(i);
-            let out = run(&mut app);
-            assert!(!out.shapes.is_empty(), "{id} must draw");
+            // The second frame also covers views that size themselves first.
+            for _ in 0..2 {
+                let out = run(&mut app);
+                assert!(!out.shapes.is_empty(), "{id} must draw");
+            }
         }
         app.select_tool(app.items.iter().position(|t| t.id == "json").unwrap());
         app.page = Page::Library;
@@ -3572,41 +3615,11 @@ mod tests {
     }
 
     #[test]
-    fn ported_linux_tools_are_available() {
+    fn every_catalog_tool_is_available() {
         let en = catalog(true);
-        for id in [
-            "phone",
-            "filelink",
-            "sorter",
-            "disk",
-            "narration",
-            "wificam",
-            "clipboard",
-            "restore",
-            "translate",
-            "ocr",
-        ] {
-            let tool = en.iter().find(|t| t.id == id).unwrap();
-            assert!(supported(tool), "{id} must be supported on Linux");
-        }
-        let available = en.iter().filter(|t| supported(t)).count();
-        assert_eq!(available, 85);
-        let missing: Vec<&str> = en
-            .iter()
-            .filter(|t| !supported(t))
-            .map(|t| t.id.as_str())
-            .collect();
-        assert_eq!(missing.len(), 14);
-        for id in [
-            "capture",
-            "clipping",
-            "screenshot",
-            "mixer",
-            "voice",
-            "uninstall",
-        ] {
-            assert!(missing.contains(&id), "{id} should stay Windows-only");
-        }
+        let missing: Vec<_> = en.iter().filter(|t| !supported(t)).map(|t| &t.id).collect();
+        assert!(missing.is_empty(), "{missing:?}");
+        assert_eq!(en.len(), 99);
     }
 
     #[test]

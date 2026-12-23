@@ -78,6 +78,15 @@ pub fn tools() -> PathBuf {
         {
             return root.join("tools");
         }
+        // Packages and AppImages are read-only, so optional tools and models
+        // can also live in the user's data folder.
+        #[cfg(not(windows))]
+        if let Some(user) = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        {
+            return user.join("QUANT/tools");
+        }
     }
     dir
 }

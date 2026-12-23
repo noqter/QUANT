@@ -355,7 +355,7 @@ impl Drop for Writer {
 
 static REQUEST_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-fn portal_screenshot() -> Result<image::RgbImage> {
+fn portal_screenshot(interactive: bool) -> Result<image::DynamicImage> {
     use zbus::blocking::{Connection, Proxy};
     use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
@@ -387,7 +387,7 @@ fn portal_screenshot() -> Result<image::RgbImage> {
     .map_err(err)?;
     let mut options: HashMap<&str, Value<'_>> = HashMap::new();
     options.insert("handle_token", Value::from(token.as_str()));
-    options.insert("interactive", Value::from(false));
+    options.insert("interactive", Value::from(interactive));
     let returned: OwnedObjectPath = portal.call("Screenshot", &("", options)).map_err(err)?;
     let message = if returned.as_str() == path {
         signals.into_iter().next()
@@ -425,23 +425,43 @@ fn portal_screenshot() -> Result<image::RgbImage> {
         .decode()
         .map_err(err)?;
     let _ = fs::remove_file(&file);
+    Ok(loaded)
+}
+
+/// wlroots compositors without a portal backend still offer screencopy.
+fn grim() -> Result<image::DynamicImage> {
+    let out = engine::hidden(Command::new("grim"))
+        .arg("-")
+        .output()
+        .map_err(err)?;
+    image::load_from_memory(&out.stdout).map_err(err)
+}
+
+/// Whole desktop at full size. Interactive lets the desktop offer a window or
+/// an area in its own dialog, which can take a while.
+pub fn capture(interactive: bool) -> Result<image::DynamicImage> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(portal_screenshot(interactive));
+    });
+    let limit = Duration::from_secs(if interactive { 180 } else { 15 });
+    let result = rx
+        .recv_timeout(limit)
+        .unwrap_or_else(|_| Err("Screenshot timed out".into()));
+    if interactive {
+        return result;
+    }
+    result.or_else(|e| grim().map_err(|_| e))
+}
+
+fn grab_screen() -> Result<image::RgbImage> {
+    let loaded = capture(false)?;
     let img = if loaded.width().max(loaded.height()) > 4096 {
         loaded.thumbnail(4096, 4096)
     } else {
         loaded
     };
     Ok(img.to_rgb8())
-}
-
-fn grab_screen() -> Result<image::RgbImage> {
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(portal_screenshot());
-    });
-    match rx.recv_timeout(Duration::from_secs(15)) {
-        Ok(result) => result,
-        Err(_) => Err("Screenshot timed out".into()),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -600,7 +620,10 @@ fn from_clipboard() -> Option<image::RgbImage> {
     )
 }
 
-fn crop_uv(img: &image::RgbImage, uv: egui::Rect) -> image::RgbImage {
+pub fn crop_uv<P: image::Pixel + 'static>(
+    img: &image::ImageBuffer<P, Vec<P::Subpixel>>,
+    uv: egui::Rect,
+) -> image::ImageBuffer<P, Vec<P::Subpixel>> {
     let (w, h) = img.dimensions();
     let x1 = ((uv.min.x.clamp(0., 1.)) * w as f32).round() as u32;
     let y1 = ((uv.min.y.clamp(0., 1.)) * h as f32).round() as u32;
@@ -619,15 +642,15 @@ fn scaled_preview(ui: &mut Ui, tex: &TextureHandle) {
     ui.image((tex.id(), size * s));
 }
 
-struct Still {
+pub struct Still {
     img: image::RgbImage,
-    tex: TextureHandle,
-    uv: egui::Rect,
+    pub tex: TextureHandle,
+    pub uv: egui::Rect,
     view: View,
 }
 
 impl Still {
-    fn new(ctx: &Context, img: image::RgbImage) -> Self {
+    pub fn new(ctx: &Context, img: image::RgbImage) -> Self {
         let tex = ctx.load_texture(
             "vision-area",
             ColorImage::from_rgb([img.width() as _, img.height() as _], &img),
@@ -716,7 +739,7 @@ fn toolbar_button(ui: &mut Ui, rect: egui::Rect, label: &str, active: bool) -> b
 }
 
 impl Still {
-    fn select(&mut self, ui: &mut Ui, en: bool) {
+    pub fn select(&mut self, ui: &mut Ui, en: bool) {
         let t = |cs: &'static str, eng: &'static str| tr(en, cs, eng);
         let full = egui::Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
         let size = self.tex.size_vec2();

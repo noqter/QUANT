@@ -1,9 +1,12 @@
-//! Virtual Camera and Universal Clipboard through the local Node bridge.
+//! Phone tools through the local Node bridge.
 //!
-//! The phone connects over HTTPS to `ui/bridge.cjs`, pairs with a QR code and
-//! an explicit desktop approval, and then either streams camera frames (which
-//! are shown locally for OBS as a browser source) or exchanges clipboard text.
-use super::{ACCENT, MUTED, RED, config_dir, phone, tr};
+//! The phone connects over HTTPS to `ui/bridge.cjs` and pairs with a QR code
+//! and an explicit desktop approval. Camera frames are shown locally for OBS as
+//! a browser source, phone audio becomes a virtual microphone, touches go to a
+//! virtual mouse, and the PC can send its sound, a monitor or clipboard text.
+use super::{
+    ACCENT, MUTED, RED, audio, clicker, colour, config_dir, input, phone, screen, tr,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use eframe::egui::{
     self, Button, ColorImage, ComboBox, Context, RichText, Sense, TextureHandle, TextureOptions,
@@ -14,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as V, json};
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::Ipv4Addr,
     process::{Child, Command, Stdio},
     sync::{
@@ -28,11 +31,60 @@ use std::{
 
 enum Event {
     Info(V),
+    Error(String),
     Closed,
+}
+
+/// What a mode needs on this computer besides the bridge.
+#[derive(Default)]
+struct Local {
+    screen: Option<colour::Output>,
+    mic: Option<audio::VirtualMic>,
+    player: Option<audio::Player>,
+    pad: Option<input::Device>,
+}
+impl Local {
+    fn open(mode: &str, screen: Option<colour::Output>) -> Result<Self> {
+        let mut local = Self::default();
+        match mode {
+            "second" => local.screen = Some(screen.ok_or("Display")?),
+            "touchpad" => local.pad = Some(input::Device::touchpad()?),
+            "wifimic" => {
+                let mic = audio::VirtualMic::open("QUANT-Phone")?;
+                local.player = Some(audio::Player::open(&mic.sink)?);
+                local.mic = Some(mic);
+            }
+            _ => {}
+        }
+        Ok(local)
+    }
+}
+
+/// The page plays 16-bit stereo at 48 kHz in 40 ms blocks.
+fn send_sound(live: &AtomicBool, tx: &mpsc::SyncSender<V>) -> Result<()> {
+    let (_recorder, mut sound) = audio::record("@DEFAULT_MONITOR@", "s16le", 2)?;
+    let mut block = [0u8; 7680];
+    while live.load(SeqCst) {
+        sound
+            .read_exact(&mut block)
+            .map_err(|_| "Sound capture stopped")?;
+        let _ = tx.try_send(json!({"sound": B64.encode(block)}));
+    }
+    Ok(())
+}
+fn send_screen(live: &AtomicBool, tx: &mpsc::SyncSender<V>, out: &colour::Output) -> Result<()> {
+    let mut frames = screen::Frames::open(out)?;
+    while live.load(SeqCst) {
+        let jpeg = frames.next().ok_or("Display capture stopped")?;
+        let _ = tx.try_send(json!({"frame": B64.encode(jpeg)}));
+    }
+    Ok(())
 }
 
 struct Link {
     child: Child,
+    // Removed together with the link, not whenever the reader thread ends.
+    _mic: Option<audio::VirtualMic>,
     live: Arc<AtomicBool>,
     events: mpsc::Receiver<Event>,
     tx: mpsc::SyncSender<V>,
@@ -90,7 +142,14 @@ fn watch_clipboard(live: Arc<AtomicBool>, tx: mpsc::SyncSender<V>) {
 }
 
 impl Link {
-    fn start(ctx: Context, mode: &str, ip: &str, en: bool, bookmark: &str) -> Result<Self> {
+    fn start(
+        ctx: Context,
+        mode: &str,
+        ip: &str,
+        en: bool,
+        bookmark: &str,
+        mut local: Local,
+    ) -> Result<Self> {
         let addr: Ipv4Addr = ip.parse().map_err(|_| "LAN")?;
         if !addr.is_private() && !addr.is_loopback() {
             return Err("LAN".into());
@@ -151,6 +210,7 @@ impl Link {
         let latest = Arc::new(Mutex::new(None));
         let slot = latest.clone();
         let to_node = tx.clone();
+        let mic = local.mic.take();
         let mode = mode.to_owned();
         let repaint = ctx.clone();
         thread::spawn(move || {
@@ -169,6 +229,22 @@ impl Link {
                         let relay = to_node.clone();
                         thread::spawn(move || watch_clipboard(running, relay));
                     }
+                    if matches!(mode.as_str(), "speaker" | "second") {
+                        let (running, relay, report) =
+                            (active.clone(), to_node.clone(), send.clone());
+                        let screen = local.screen.take();
+                        thread::spawn(move || {
+                            let result = match &screen {
+                                Some(out) => send_screen(&running, &relay, out),
+                                None => send_sound(&running, &relay),
+                            };
+                            if let Err(e) = result
+                                && running.load(SeqCst)
+                            {
+                                let _ = report.try_send(Event::Error(e));
+                            }
+                        });
+                    }
                 }
                 if ready {
                     if mode == "clipboard"
@@ -176,6 +252,26 @@ impl Link {
                     {
                         if s.len() <= 65536 && active.load(SeqCst) {
                             let _ = arboard::Clipboard::new().and_then(|mut c| c.set_text(s));
+                        }
+                        continue;
+                    }
+                    if let Some(pad) = &mut local.pad
+                        && v["input"].is_object()
+                    {
+                        if let Err(e) = input::remote(pad, &v["input"]) {
+                            let _ = send.try_send(Event::Error(e));
+                        }
+                        continue;
+                    }
+                    if let Some(player) = &local.player
+                        && let Some(s) = v["pcm"].as_str()
+                    {
+                        if let Ok(raw) = B64.decode(s) {
+                            let _ = player.tx.try_send(
+                                raw.chunks_exact(2)
+                                    .map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.)
+                                    .collect(),
+                            );
                         }
                         continue;
                     }
@@ -201,6 +297,7 @@ impl Link {
         });
         Ok(Self {
             child,
+            _mic: mic,
             live,
             events,
             tx,
@@ -229,6 +326,7 @@ impl Link {
         }
         while let Ok(ev) = self.events.try_recv() {
             match ev {
+                Event::Error(e) => return Err(e),
                 Event::Closed => {
                     return Err(if self.url.is_empty() {
                         tr(en, "Síť není dostupná", "Network unavailable")
@@ -269,10 +367,12 @@ pub struct Settings {
     pub ip: String,
     pub bookmark: String,
     pub browser: String,
+    pub screen: String,
 }
 
 #[derive(Default)]
 pub struct Panel {
+    screens: Option<Vec<colour::Output>>,
     devices: Vec<(String, String)>,
     scanned: bool,
     link: Option<Link>,
@@ -281,18 +381,37 @@ pub struct Panel {
 }
 
 fn describe(en: bool, mode: &str) -> &'static str {
-    if mode == "wificam" {
-        tr(
+    match mode {
+        "wificam" => tr(
             en,
             "V OBS přidej místní URL jako zdroj Prohlížeč a spusť virtuální kameru.",
             "Add the local URL as an OBS Browser source and start Virtual Camera.",
-        )
-    } else {
-        tr(
+        ),
+        "wifimic" => tr(
+            en,
+            "V aplikaci nebo hře vyber mikrofon „QUANT-Phone“.",
+            "Choose the \"QUANT-Phone\" microphone in your app or game.",
+        ),
+        "speaker" => tr(
+            en,
+            "Posílá zvuk počítače do telefonu.",
+            "Sends this computer's sound to the phone.",
+        ),
+        "second" => tr(
+            en,
+            "Zobrazí vybraný monitor v telefonu. Nevytváří nový monitor.",
+            "Shows the chosen monitor on the phone. It does not add a new monitor.",
+        ),
+        "touchpad" => tr(
+            en,
+            "Telefon ovládá myš, klávesnici a média tohoto počítače.",
+            "The phone controls this computer's mouse, keyboard and media.",
+        ),
+        _ => tr(
             en,
             "Sdílí veškerý text schránky oběma směry včetně hesel. Před spuštěním schránku vyčisti.",
             "Shares all clipboard text both ways including passwords. Clear the clipboard before starting.",
-        )
+        ),
     }
 }
 
@@ -481,9 +600,33 @@ impl Panel {
             }
             if ui.button(t("Obnovit", "Refresh")).clicked() {
                 self.scanned = false;
+                self.screens = None;
                 self.message.clear();
             }
         });
+        if mode == "second" {
+            let list = self.screens.get_or_insert_with(|| {
+                if cfg!(test) {
+                    Vec::new()
+                } else {
+                    colour::outputs()
+                }
+            });
+            if !list.iter().any(|o| o.name == settings.screen)
+                && let Some(first) = list.first()
+            {
+                settings.screen = first.name.clone();
+            }
+            ComboBox::from_id_salt("mobile-screen")
+                .width(220.)
+                .selected_text(&settings.screen)
+                .show_ui(ui, |ui| {
+                    for o in list {
+                        let label = format!("{} · {}×{}", o.name, o.width, o.height);
+                        ui.selectable_value(&mut settings.screen, o.name.clone(), label);
+                    }
+                });
+        }
         ui.add_space(4.);
         ui.label(describe(en, mode));
         let mut remember = !settings.bookmark.is_empty();
@@ -541,7 +684,16 @@ impl Panel {
             if ip.parse::<Ipv4Addr>().is_err() {
                 self.message = t("Vyber místní síť.", "Choose a local network.").into();
             } else {
-                match Link::start(ui.ctx().clone(), mode, &ip, en, &settings.bookmark) {
+                let screen = self
+                    .screens
+                    .iter()
+                    .flatten()
+                    .find(|o| o.name == settings.screen)
+                    .cloned();
+                let link = Local::open(mode, screen).and_then(|local| {
+                    Link::start(ui.ctx().clone(), mode, &ip, en, &settings.bookmark, local)
+                });
+                match link {
                     Ok(link) => {
                         self.link = Some(link);
                         self.message.clear();
@@ -553,6 +705,9 @@ impl Panel {
         }
         if !self.message.is_empty() {
             ui.colored_label(RED, &self.message);
+            if self.message.contains("/dev/") {
+                clicker::setup_hint(ui, en);
+            }
         }
         ui.add_space(6.);
         for (step, heading, hint) in [
@@ -580,6 +735,8 @@ impl Panel {
                         "Klepni na Spustit a povol přístup v telefonu. Prohlížeč může vyžadovat důvěryhodný certifikát HTTPS.",
                         "Tap Start and grant access on your phone. The browser may require a trusted HTTPS certificate.",
                     )
+                } else if mode != "clipboard" {
+                    describe(en, mode)
                 } else {
                     t(
                         "Po zkopírování na PC klepni v telefonu na Kopírovat. Pro opačný směr použij spodní pole.",
@@ -632,7 +789,7 @@ mod tests {
             return;
         }
         let ctx = Context::default();
-        let mut link = Link::start(ctx.clone(), "wificam", "127.0.0.1", true, "").unwrap();
+        let mut link = Link::start(ctx.clone(), "wificam", "127.0.0.1", true, "", Local::default()).unwrap();
         let start = Instant::now();
         while link.url.is_empty() && start.elapsed() < Duration::from_secs(10) {
             link.poll(&ctx, true).unwrap();
@@ -642,5 +799,81 @@ mod tests {
         assert!(link.obs.starts_with("http://127.0.0.1:"), "{}", link.obs);
         assert!(!link.fingerprint.is_empty());
         assert!(link.qr.is_some());
+    }
+
+    /// Plays the phone with curl: pairs, gets approved and moves real data.
+    #[test]
+    #[ignore = "Uses the running sound server and captures the first monitor"]
+    fn phone_receives_sound_and_screen_and_sends_voice() {
+        const ID: &str = "0123456789abcdef0123456789abcdef";
+        let phone = |base: &str, action: &str, body: Option<&[u8]>| -> Vec<u8> {
+            let origin = base.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
+            let mut child = Command::new("curl")
+                .args(["-ksS", "--max-time", "5", "-X", "POST", "-H"])
+                .args([&format!("Origin: {origin}"), "-H", &format!("X-Quant: {ID}")])
+                .args(["--data-binary", "@-", &format!("{base}{action}")])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut pipe = child.stdin.take().unwrap();
+            pipe.write_all(body.unwrap_or_default()).unwrap();
+            drop(pipe);
+            child.wait_with_output().unwrap().stdout
+        };
+        let ctx = Context::default();
+        for mode in ["speaker", "second", "wifimic"] {
+            let local = Local::open(mode, colour::outputs().first().cloned()).unwrap();
+            let mic = audio::inputs_of_quant();
+            let mut link = Link::start(ctx.clone(), mode, "127.0.0.1", true, "", local).unwrap();
+            let start = Instant::now();
+            let mut poll = |link: &mut Link, done: &dyn Fn(&Link) -> bool| {
+                while !done(link) {
+                    link.poll(&ctx, true).unwrap();
+                    assert!(start.elapsed() < Duration::from_secs(25), "{mode}");
+                    thread::sleep(Duration::from_millis(20));
+                }
+            };
+            poll(&mut link, &|l| !l.url.is_empty());
+            let url = link.url.clone();
+            let code = String::from_utf8(phone(&url, "pair", None)).unwrap();
+            // Nothing is shared before the desktop approves.
+            assert!(phone(&url, "get", None).is_empty());
+            poll(&mut link, &|l| !l.code.is_empty());
+            assert_eq!(link.code, code);
+            link.tx.send(json!({"allow": code})).unwrap();
+            poll(&mut link, &|l| l.ready);
+            if mode == "wifimic" {
+                assert_eq!(mic.len(), 1);
+                let (_rec, mut heard) = audio::record(&mic[0], "s16le", 1).unwrap();
+                let tone: Vec<u8> = (0..4800)
+                    .flat_map(|i| (((i as f32 * 0.0576).sin() * 16000.) as i16).to_le_bytes())
+                    .collect();
+                for _ in 0..12 {
+                    phone(&url, "put", Some(&tone));
+                }
+                let mut raw = vec![0u8; 48000];
+                heard.read_exact(&mut raw).unwrap();
+                let peak = raw
+                    .chunks_exact(2)
+                    .map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs())
+                    .max();
+                assert!(peak.unwrap() > 12000, "{peak:?}");
+            } else {
+                let mut data = Vec::new();
+                while data.len() < 4 && start.elapsed() < Duration::from_secs(20) {
+                    data = phone(&url, "get", None);
+                    thread::sleep(Duration::from_millis(60));
+                }
+                if mode == "second" {
+                    let img = image::load_from_memory(&data).unwrap();
+                    assert!(img.width() <= 1440 && img.height() > 100);
+                } else {
+                    assert_eq!(data.len() % 7680, 0);
+                    assert!(!data.is_empty());
+                }
+            }
+        }
+        assert!(audio::inputs_of_quant().is_empty());
     }
 }
