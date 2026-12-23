@@ -220,7 +220,15 @@ impl Keys {
 }
 fn tray_menu(en: bool) -> Result<Menu> {
     let labels = if en {
-        ["Open", "Save clip", "Screenshot", "Switch size", "Output", "Quit"]
+        [
+            "Open",
+            "Save clip",
+            "Screenshot",
+            "Switch size",
+            "Output",
+            "Anti screen share",
+            "Quit",
+        ]
     } else {
         [
             "Otevřít",
@@ -228,11 +236,12 @@ fn tray_menu(en: bool) -> Result<Menu> {
             "Snímek obrazovky",
             "Přepnout velikost",
             "Výsledky",
+            "Krytí obrazovky",
             "Ukončit",
         ]
     };
     let menu = Menu::new();
-    for (key, label) in ["show", "clip", "shot", "mode", "folder", "quit"]
+    for (key, label) in ["show", "clip", "shot", "mode", "folder", "cover", "quit"]
         .into_iter()
         .zip(labels)
     {
@@ -245,6 +254,14 @@ fn tray(a: &AppHandle, en: bool) -> Result<tray_icon::TrayIcon> {
     let menu = tray_menu(en)?;
     let app = a.clone();
     MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| match e.id.0.as_str() {
+        "cover" => {
+            if cover::active() {
+                cover::hide();
+            } else if let Err(e) = cover::show(en) {
+                let _ = app.emit("capture-warning", e);
+                app.visible(true);
+            }
+        }
         "clip" => {
             if let Err(e) = capture::dispatch(&app, "clip") {
                 let _ = app.emit("capture-warning", e);

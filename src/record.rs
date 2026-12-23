@@ -2132,8 +2132,8 @@ impl App {
             (
                 t("Krytí běží", "Cover is on"),
                 t(
-                    "Záznam a sdílení vidí černou. Esc, F6 nebo kliknutí krytí vypne.",
-                    "Recordings and shares see black. Esc, F6 or a click turns it off.",
+                    "Záznam a sdílení vidí černou. Krytí je pro tebe neviditelné. Vypneš ho klávesou F6 nebo tlačítkem níž.",
+                    "Recordings and shares see black. The cover is invisible for you. F6 or the button below turns it off.",
                 ),
             )
         } else {
@@ -2177,8 +2177,8 @@ impl App {
         ui.add_space(if small { 6. } else { 12. });
         for line in [
             t(
-                "Krytí je okno QUANT přes všechny monitory. Obrazovka ho ukazuje, záznam dostane černou plochu.",
-                "The cover is a QUANT window over all monitors. Your screen shows it; captures get a black area.",
+                "Krytí je průhledné okno QUANT přes všechny monitory. Myš i klávesnice jdou do programů pod ním. Záznam dostane černou plochu.",
+                "The cover is a see-through QUANT window over all monitors. The mouse and the keyboard go to the apps below it. Captures get a black area.",
             ),
             t(
                 "Windows krytí skryje jen v programech, které snímají přes systém. Kamera, telefon namířený na obrazovku a zachytávání na úrovni ovladače ho zachytí.",

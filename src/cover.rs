@@ -3,7 +3,11 @@
 //!
 //! `SetWindowDisplayAffinity` works only for a window owned by the calling
 //! process, so this covers the whole screen with a QUANT window instead of
-//! touching other apps. Escape or F6 closes it.
+//! touching other apps.
+//!
+//! The cover is invisible for the user: it is a layered window, painted in the
+//! colour key, so the desktop shows through it. Mouse clicks pass through it to
+//! the apps below. F6, the QUANT panel or the tray turns it off.
 
 use quant::engine::Result;
 use std::{
@@ -17,21 +21,21 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
-        BeginPaint, CreateSolidBrush, DEFAULT_GUI_FONT, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
-        DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject, PAINTSTRUCT, SelectObject,
-        SetBkMode, SetTextColor, TRANSPARENT,
+        BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, PAINTSTRUCT,
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::{
-        Input::KeyboardAndMouse::{VK_ESCAPE, VK_F6},
+        Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, VK_F6},
         WindowsAndMessaging::*,
     },
 };
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
-static EN: AtomicBool = AtomicBool::new(false);
 const TIMER: usize = 1;
+const HOTKEY: i32 = 1;
+/// The colour the user sees through. Any pixel of this colour is a hole.
+const KEY: u32 = 0x0003_0201;
 
 #[derive(Default)]
 pub struct Panel {
@@ -44,12 +48,11 @@ pub fn active() -> bool {
 }
 
 /// Shows the cover on every monitor. The call returns when the window is up.
-pub fn show(en: bool) -> Result<()> {
+pub fn show(_en: bool) -> Result<()> {
     if ACTIVE.swap(true, SeqCst) {
         return Err("active".into());
     }
     STOP.store(false, SeqCst);
-    EN.store(en, SeqCst);
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         if let Err(e) = run(&tx) {
@@ -67,7 +70,7 @@ pub fn show(en: bool) -> Result<()> {
     }
 }
 
-/// Asks the open cover to close itself. Esc and F6 do the same.
+/// Asks the open cover to close itself. F6 does the same.
 pub fn hide() {
     STOP.store(true, SeqCst);
 }
@@ -84,7 +87,6 @@ fn run(tx: &mpsc::Sender<Result<()>>) -> Result<()> {
         }
         let class = wide("QUANT_COVER");
         let mut wc = WNDCLASSW::default();
-        wc.style = CS_HREDRAW | CS_VREDRAW;
         wc.lpfnWndProc = Some(wndproc);
         wc.hInstance = instance;
         wc.hCursor = LoadCursorW(std::ptr::null_mut(), IDC_ARROW);
@@ -98,8 +100,10 @@ fn run(tx: &mpsc::Sender<Result<()>>) -> Result<()> {
             GetSystemMetrics(SM_CXVIRTUALSCREEN),
             GetSystemMetrics(SM_CYVIRTUALSCREEN),
         );
+        // The layered style with a colour key keeps the desktop visible. Mouse
+        // clicks and focus stay with the apps below.
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             class.as_ptr(),
             std::ptr::null(),
             WS_POPUP | WS_VISIBLE,
@@ -115,15 +119,20 @@ fn run(tx: &mpsc::Sender<Result<()>>) -> Result<()> {
         if hwnd.is_null() {
             return Err("window".into());
         }
-        // The monitor draws the cover. Everything that captures the desktop
-        // gets the same area with no content, which is black.
+        // Windows refuses the affinity for a window that is already layered, so
+        // the affinity comes first and the layered style after it.
         if SetWindowDisplayAffinity(hwnd, WDA_MONITOR) == 0 {
             DestroyWindow(hwnd);
             return Err("capture".into());
         }
-        ShowWindow(hwnd, SW_SHOW);
-        SetForegroundWindow(hwnd);
-        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+            | (WS_EX_LAYERED | WS_EX_TRANSPARENT) as isize;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
+        SetLayeredWindowAttributes(hwnd, KEY, 0, LWA_COLORKEY);
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        // The cover never gets the focus, so F6 is a global key while it is on.
+        RegisterHotKey(hwnd, HOTKEY, 0, VK_F6 as u32);
         SetTimer(hwnd, TIMER, 200, None);
         if tx.send(Ok(())).is_err() {
             STOP.store(true, SeqCst);
@@ -145,23 +154,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 0
             }
             WM_ERASEBKGND => 1,
-            // The cover is not the focused app, so the stop keys are checked here.
             WM_TIMER => {
                 if STOP.load(SeqCst) {
                     DestroyWindow(hwnd);
                 }
                 0
             }
-            WM_KEYDOWN | WM_SYSKEYDOWN if wp as u16 == VK_ESCAPE || wp as u16 == VK_F6 => {
-                DestroyWindow(hwnd);
-                0
-            }
-            // A click also closes it, so the user never gets stuck behind the cover.
-            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+            WM_HOTKEY if wp as i32 == HOTKEY => {
                 DestroyWindow(hwnd);
                 0
             }
             WM_DESTROY => {
+                UnregisterHotKey(hwnd, HOTKEY);
                 PostQuitMessage(0);
                 0
             }
@@ -170,49 +174,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
+/// Fills the window with the colour key, so the user sees the desktop and a
+/// capture of this window is black.
 fn paint(hwnd: HWND) {
     let mut ps = PAINTSTRUCT::default();
     unsafe {
         let dc = BeginPaint(hwnd, &mut ps);
         let mut area = RECT::default();
         GetClientRect(hwnd, &mut area);
-        let brush = CreateSolidBrush(0x0016_1a1c);
+        let brush = CreateSolidBrush(KEY);
         FillRect(dc, &area, brush);
         DeleteObject(brush as _);
-        let old = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-        SetBkMode(dc, TRANSPARENT as i32);
-        let lines = if EN.load(SeqCst) {
-            [
-                "QUANT · anti screen share",
-                "Screenshots, recordings and screen shares of this screen get black.",
-                "Press Esc or F6, or click, to turn the cover off.",
-            ]
-        } else {
-            [
-                "QUANT · krytí obrazovky",
-                "Snímky, záznamy a sdílení obrazovky dostanou černou.",
-                "Krytí vypneš klávesou Esc, F6 nebo kliknutím.",
-            ]
-        };
-        let mid = area.top + (area.bottom - area.top) / 2;
-        for (i, line) in lines.iter().enumerate() {
-            let mut r = RECT {
-                left: area.left + 40,
-                right: area.right - 40,
-                top: mid - 70 + 46 * i as i32,
-                bottom: mid - 24 + 46 * i as i32,
-            };
-            SetTextColor(dc, if i == 0 { 0x0049_e05a } else { 0x00c8_cccc });
-            let text = wide(line);
-            DrawTextW(
-                dc,
-                text.as_ptr(),
-                -1,
-                &mut r,
-                DT_CENTER | DT_SINGLELINE | DT_VCENTER,
-            );
-        }
-        SelectObject(dc, old);
         EndPaint(hwnd, &ps);
     }
 }
