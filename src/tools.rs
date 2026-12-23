@@ -1367,11 +1367,66 @@ impl App {
             let _ = a.emit("result", out);
         });
     }
+    fn netcheck_ui(&mut self, ui: &mut Ui, en: bool) {
+        ui.label(tr(
+            en,
+            "Změř rychlost přes veřejný testovací server Cloudflare.",
+            "Measure your connection using Cloudflare’s public speed test service.",
+        ));
+        if primary(ui, if self.busy { tr(en, "Měření…", "Testing…") } else { tr(en, "Spustit test", "Start test") }) && !self.busy {
+            self.notice.clear();
+            self.work(move |cancel| {
+                let fail = |s: &str| (vec![], s.to_owned());
+                let probe = |args: &[&str]| -> std::result::Result<Vec<f64>, String> {
+                    let out = engine::hidden(std::process::Command::new("curl.exe"))
+                        .args(args)
+                        .output()
+                        .map_err(|_| tr(en, "curl.exe není k dispozici.", "curl.exe is unavailable.").to_owned())?;
+                    if !out.status.success() {
+                        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+                    }
+                    String::from_utf8_lossy(&out.stdout)
+                        .split_whitespace()
+                        .map(|v| v.parse::<f64>().map_err(|_| tr(en, "Neplatná odpověď testovacího serveru.", "The speed test returned invalid data.").to_owned()))
+                        .collect()
+                };
+                let base = ["--silent", "--show-error", "--location", "--max-time", "20", "--output", "NUL", "--write-out"];
+                if cancel.load(SeqCst) { return fail("Cancelled"); }
+                let mut ping_args = base.to_vec();
+                ping_args.extend(["%{time_total}", "https://speed.cloudflare.com/__down?bytes=0"]);
+                let ping = match probe(&ping_args) { Ok(v) if !v.is_empty() => v[0] * 1000., Ok(_) => return fail("No ping result"), Err(e) => return (vec![], e) };
+                if cancel.load(SeqCst) { return fail("Cancelled"); }
+                let mut down_args = base.to_vec();
+                down_args.extend(["%{speed_download}", "https://speed.cloudflare.com/__down?bytes=8000000"]);
+                let down = match probe(&down_args) { Ok(v) if !v.is_empty() => v[0] * 8. / 1_000_000., Ok(_) => return fail("No download result"), Err(e) => return (vec![], e) };
+                if cancel.load(SeqCst) { return fail("Cancelled"); }
+                let mut tmp = match tempfile::NamedTempFile::new() { Ok(f) => f, Err(e) => return fail(&e.to_string()) };
+                if let Err(e) = std::io::Write::write_all(tmp.as_file_mut(), &vec![0u8; 1_000_000]) { return fail(&e.to_string()); }
+                let mut up_args = base.to_vec();
+                up_args.extend(["%{speed_upload}", "--request", "POST", "--data-binary"]);
+                let file_arg = format!("@{}", tmp.path().display());
+                up_args.push(&file_arg);
+                up_args.push("https://speed.cloudflare.com/__up");
+                let up = match probe(&up_args) { Ok(v) if !v.is_empty() => v[0] * 8. / 1_000_000., Ok(_) => return fail("No upload result"), Err(e) => return (vec![], e) };
+                (vec![], format!("{}: {ping:.0} ms\n{}: {down:.1} Mbps\n{}: {up:.1} Mbps", tr(en, "Ping", "Ping"), tr(en, "Stahování", "Download"), tr(en, "Odesílání", "Upload")))
+            });
+        }
+        if self.busy {
+            ui.spinner();
+        }
+        if !self.notice.is_empty() {
+            result(ui, en, &self.notice);
+        }
+    }
     pub fn tool_ui(&mut self, ui: &mut Ui) {
         let en = self.p.en;
         let t = self.items[self.selected].clone();
         let id = t["id"].as_str().unwrap();
         let ty = t["type"].as_str().unwrap();
+        if ty == "netcheck" {
+            self.netcheck_ui(ui, en);
+            return;
+        }
         match ty {
             "pocket" => return self.pocket_ui(ui),
             "island" => return self.suite.island(ui, en, &mut self.p.suite),

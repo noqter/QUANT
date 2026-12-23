@@ -53,6 +53,7 @@
   "volume": "<path d=\"M3 9h4l5-4v14l-5-4H3zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12\"/>",
   "rotate": "<path d=\"M3 10a9 9 0 1 1 1 7M3 4v6h6\"/><path d=\"m8 13 4-4 4 4-4 4z\"/>",
   "speed": "<path d=\"M3 18a10 10 0 1 1 18 0H3ZM12 14l5-6\"/><circle cx=\"12\" cy=\"14\" r=\"1\"/>",
+  "netcheck": "<path d=\"M3 18a10 10 0 1 1 18 0H3ZM12 14l5-6\"/><circle cx=\"12\" cy=\"14\" r=\"1\"/>",
   "fps": "<path d=\"M3 8h13v13H3zM6 5h13v13M9 2h13v13\"/>",
   "repeat": "<path d=\"M4 10V6h16l-4-4m4 12v4H4l4 4\"/>",
   "crop": "<path d=\"M6 2v16h16M2 6h16v16\"/>",

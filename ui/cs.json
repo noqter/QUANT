@@ -1306,6 +1306,15 @@
     "tags": "pid procesy aplikace process app kdo stahuje download netlimiter síť internet rychlost stahování bandwidth speed omezení Mbps"
   },
   {
+    "id": "netcheck",
+    "title": "Test rychlosti sítě",
+    "sub": "Ping, stahování a odesílání",
+    "type": "netcheck",
+    "category": "other",
+    "group": "utils",
+    "tags": "síť internet rychlost test download upload ping bandwidth network speed"
+  },
+  {
     "id": "streamablevideo",
     "title": "Streamable → MP4",
     "sub": "Video až do 1080p",
