@@ -86,16 +86,16 @@ Save any clips you want to keep, then select **Update now** when prompted. QUANT
 
 </details>
 
-## Linux preview
+## Linux
 
-A native Linux build is in progress. It shares the tool catalog, conversion engine and library with the Windows app and runs **85 of the 99 tools** (media conversion, online downloads, text and colour tools, QR codes, duplicate finder, Auto Sorter, Disk map, Restore, Phone transfer, File link, Virtual Camera, Universal Clipboard, Record Voice, Live OCR, Live Translator and the library). Screen recording, WASAPI mixing, the remaining phone-bridge devices and Windows system tools are still Windows-only.
+The Linux build, `quant-linux`, has the same 99 tools with native back-ends for PipeWire/PulseAudio, Wayland and X11.
 
 ```sh
-cargo build --release --bin QUANT
-./target/release/QUANT
+cargo build --release --bin quant-linux
+./target/release/quant-linux
 ```
 
-See the [Linux guide](docs/linux.md) for runtime tools (`ffmpeg`, `yt-dlp`, Node.js, PhotoRec/testdisk, Tesseract OCR, ONNX Runtime), build requirements (including ALSA headers for recording), CLI flags and the full list of available tools.
+See the [Linux guide](docs/linux.md) for the AppImage, the system packages each tool needs and the limits on GNOME and KDE.
 
 ## Source code
 

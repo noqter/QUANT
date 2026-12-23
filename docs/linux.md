@@ -2,12 +2,11 @@
 
 The Linux build shares the tool catalog (`ui/*.json`), icons, conversion
 engine, library and duplicate finder with the Windows application. It has its
-own native egui front-end in `src/linux_app.rs`; the original Windows
-application stays in `src/win.rs` and is compiled only on Windows.
+own native egui front-end in `src/linux_app.rs` and is a separate binary,
+`quant-linux`, so the Windows sources stay as they are.
 
-**85 of the 99 tools work on Linux today.** The other 14 stay listed in the
-catalog with their description and are marked **Windows** so both builds show
-the same tools.
+All 99 tools have a Linux implementation. Some depend on what the desktop
+allows; see [Limits](#limits).
 
 ## Build
 
@@ -24,22 +23,57 @@ Requirements:
 - runtime tools, see below
 
 ```sh
-cargo build --release --bin QUANT
-./target/release/QUANT
+cargo build --release --bin quant-linux
+./target/release/quant-linux
 ```
+
+Always name the binary: a plain `cargo build` also tries to build the Windows
+application.
+
+### AppImage
+
+[`packaging/linux/build-appimage.sh`](../packaging/linux/build-appimage.sh)
+writes `dist/QUANT-<version>-x86_64.AppImage`. It needs
+[linuxdeploy](https://github.com/linuxdeploy/linuxdeploy) on `PATH` or in
+`$LINUXDEPLOY`. The Linux workflow builds it on Ubuntu 22.04 (glibc 2.35) and
+uploads it as an artifact. The AppImage holds only the app; the runtime tools
+below come from the system.
+
+### Tests
+
 
 `cargo test` runs the library tests and the Linux UI tests:
 
 ```sh
 cargo test --lib
-cargo test --bin QUANT
+cargo test --bin quant-linux
 ```
+
+`tests::pictures` needs ONNX Runtime and `u2netp.onnx`. Tests that touch real
+devices or the desktop are marked `ignored`.
+
+## Input access
+
+Auto clicker, Remote Touchpad and the global shortcuts use `uinput` and
+`evdev`, which need the `input` group and one udev rule:
+
+```sh
+sudo usermod -aG input "$USER"
+echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/70-quant-uinput.rules
+sudo modprobe uinput
+sudo udevadm control --reload
+sudo udevadm trigger /dev/uinput
+```
+
+Log out and back in afterwards. Members of the `input` group can read every
+keyboard on the machine, so skip this if you do not need those tools.
 
 ## Runtime tools
 
 The engine looks for tools in the `tools` folder next to the executable (or in
-the repository `tools` folder when running from `target/`) and falls back to
-programs on `PATH`. The Windows `.exe` names from the catalog map to Linux
+the repository `tools` folder when running from `target/`), then in
+`~/.local/share/QUANT/tools`, which is the place to use with the AppImage, and
+falls back to programs on `PATH`. The Windows `.exe` names from the catalog map to Linux
 names automatically.
 
 | Tool | Used for | How to provide it |
@@ -49,6 +83,10 @@ names automatically.
 | `node` | JS runtime for yt-dlp, File link relay uploads, Virtual Camera/Universal Clipboard and helper scripts | distro package or `tools/node` |
 | `photorec` | Restore (deleted file recovery) | distro package `testdisk` (provides `photorec`), or copy it into `tools/photorec`; raw device access is requested through `pkexec` |
 | `tesseract` | Live OCR and Live Translator OCR | distro package `tesseract` plus language data (e.g. `tesseract-data-eng`, `tesseract-data-ces` on Arch; `tesseract-ocr`, `tesseract-ocr-eng`, `tesseract-ocr-ces` on Debian/Ubuntu), or `tools/tesseract` |
+| `pactl`, `parec`, `pacat` | App mixer, Microphone, AI Voice Changer, Virtual Microphone, Wi-Fi Speaker | `pulseaudio-utils` (Debian/Ubuntu, Fedora) or `libpulse` (Arch); works with PipeWire and PulseAudio |
+| `gpu-screen-recorder` | Recording and Clipping, Virtual Display on Wayland | distro package, AUR or its upstream build. X11 sessions fall back to `ffmpeg` |
+| `grim` | Screenshot fallback without a working portal | distro package (wlroots compositors) |
+| `nft`, `pkexec` | Limiter | `nftables` and `polkit` |
 | `libonnxruntime.so` | Remove background, Voice Split | official [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases) Linux x64 build (1.20.1 tested), copy to `tools/libonnxruntime.so` |
 | `u2netp.onnx` | Remove background | from the QUANT release archive or the [rembg](https://github.com/danielgatis/rembg/releases) `u2netp.onnx`, copy to `tools/u2netp.onnx` |
 
@@ -59,7 +97,7 @@ models on first use into `~/.cache/QUANT/Models` and verifies their SHA-256.
 Check the setup without opening a window:
 
 ```sh
-./target/release/QUANT --check-package
+./target/release/quant-linux --check-package
 ```
 
 ## Command line
@@ -68,22 +106,26 @@ Check the setup without opening a window:
 | --- | --- |
 | `--list-tools` | List all catalog entries with their Linux support status |
 | `--run <tool> <source> [option]` | Run a tool from the shell and print result paths |
+| `--trigger <action>` | Control the running app: `record`, `replay`, `clip` or `screenshot` |
 | `--check-package` | Verify catalogs and runtime tools (exit code 2 when incomplete) |
 | `--version`, `--help` | Version / usage |
 
 Examples:
 
 ```sh
-QUANT --run resize photo.png 160
-QUANT --run ytvideo "https://youtu.be/…" 720
-QUANT --run case "hello" ABC
-QUANT --run duplicate ~/Pictures
+quant-linux --run resize photo.png 160
+quant-linux --run ytvideo "https://youtu.be/…" 720
+quant-linux --run case "hello" ABC
+quant-linux --run duplicate ~/Pictures
 ```
+
+Global shortcuts need the input access described below. Without it, bind
+`quant-linux --trigger clip` in the desktop's own shortcut settings.
 
 Results are saved to the output folder (`~/QUANT` by default), sorted into the
 same `Videos`, `Images`, `Audio`, … subfolders as on Windows.
 
-## Available tools (85)
+## Available tools (99)
 
 | Kind | Count | Tools |
 | --- | --- | --- |
@@ -92,8 +134,10 @@ same `Videos`, `Images`, `Audio`, … subfolders as on Windows.
 | Text and developer tools | 17 | Word count, Letter case, Clean lines, JSON formatter, Base64, URL encoding, Password maker, UUID generator, Color picker, Unix time, Data size, Percentages, Stopwatch, Countdown, Random picker, Live OCR, Live Translator |
 | Photos and colour | 7 | Color Finder, Photo palette, Image info, Color contrast, Color shades, Gradient maker, Create QR code |
 | Files | 4 | Duplicate (identical files and similar photos), Auto Sorter, Disk map, Restore |
-| Phone & sharing | 4 | Phone transfer, File link, Virtual Camera, Universal Clipboard |
-| Audio recording | 1 | Record Voice |
+| Phone & sharing | 8 | Phone transfer, File link, Virtual Camera, Universal Clipboard, Virtual Microphone, Remote Touchpad, Virtual Display, Wi-Fi Speaker |
+| Audio | 4 | Record Voice, App mixer, Microphone, AI Voice Changer |
+| Screen | 4 | Recording, Clipping, Screenshot, Display colour |
+| System | 3 | Uninstaller, Limiter, Auto clicker |
 
 The library page lists results from the output folder and can open or move
 them to the freedesktop trash.
@@ -146,29 +190,34 @@ them to the freedesktop trash.
   ancestors. The root chooser shows mounted filesystems with free-space bars
   from `statvfs`.
 
-## Windows-only tools (14)
+- **Recording** and **Clipping** run `gpu-screen-recorder`, which encodes on the
+  GPU and keeps the replay in memory. The default shortcuts are Ctrl+Alt+F9
+  (record), Ctrl+Alt+F8 (replay) and Ctrl+Alt+F10 (clip).
+- **Screenshot** uses the Screenshot portal, or `grim` if that fails, with crop
+  and a pixel colour reader.
+- **App mixer**, **Microphone** and **AI Voice Changer** use the sound server.
+  The virtual microphones are a null sink with a remapped source and are
+  removed when the tool stops.
+- **Virtual Microphone**, **Remote Touchpad**, **Virtual Display** and **Wi-Fi
+  Speaker** use the same HTTPS bridge as Virtual Camera.
+- **Auto clicker** picks its points on a screenshot. Esc or F6 stops it, and it
+  does not start when it cannot read a keyboard to see those keys.
+- **Display colour** sets gamma ramps through RandR on X11 and
+  `wlr-gamma-control` on wlroots-style compositors and Hyprland.
+- **Uninstaller** removes desktop apps through pacman, apt, dnf, zypper or
+  Flatpak. It shows what the package manager would remove and asks before
+  doing it; leftover user files go to the trash.
+- **Limiter** caps the download speed of one app. A helper started through
+  `pkexec` finds the app's local ports and adds an nftables table for them. The
+  table is removed when the limit is switched off or QUANT exits.
 
-| Area | Tools |
-| --- | --- |
-| Recording & screen | Recording, Clipping, Screenshot |
-| Display | Display colour |
-| Audio | App mixer, Microphone, AI Voice Changer |
-| Phone & sharing | Virtual Microphone, Remote Touchpad, Virtual Display, Wi-Fi Speaker |
-| Files & automation | Uninstaller, Limiter, Auto clicker |
+## Limits
 
-These depend on Windows APIs (Windows Graphics Capture, Media Foundation,
-WASAPI mixing, registry, Win32 input injection, virtual drivers).
-They are planned as separate Linux back-ends:
-
-- screen capture: PipeWire/XDG Desktop Portal + FFmpeg or GStreamer
-- audio mixing and virtual devices: PipeWire or PulseAudio mixing and capture
-- phone bridge: `ui/bridge.cjs` already powers Virtual Camera and Universal
-  Clipboard; the remaining phone tools need audio loopback (Virtual Microphone,
-  Wi-Fi Speaker), input injection (Remote Touchpad) and screen capture (Virtual
-  Display)
-- Windows system tools: uninstaller, limiter and auto clicker need Linux
-  equivalents (desktop entries/packages, XDG portals, uinput/evdev)
-- tray icon and global shortcuts via StatusNotifierItem / XDG portals
+- Display colour does not work on GNOME and KDE Wayland sessions, which do not
+  let apps set a gamma ramp. Digital vibrance is not available.
+- Virtual Display mirrors an existing monitor; it does not add a new one.
+- Limiter covers downloads only.
+- There is no tray icon and no floating translator overlay.
 
 ## Linux integration
 
@@ -183,7 +232,6 @@ They are planned as separate Linux back-ends:
   fallback when the source is on another filesystem.
 - Opening files/folders uses `xdg-open`; copying a file path puts a `file://`
   URI on the clipboard.
-- Autostart uses `~/.config/autostart/QUANT.desktop`.
 - Auto Sorter history: `$XDG_CONFIG_HOME/QUANT/sorter-history.json`.
 - Microphone capture uses ALSA via `cpal`; audio devices are listed from the
   ALSA/PipeWire/PulseAudio plugins and the selected device id is stored in
@@ -203,10 +251,11 @@ They are planned as separate Linux back-ends:
 
 | Path | Role |
 | --- | --- |
-| `src/main.rs` | Small cross-platform entry point, picks `win` or `linux_app` |
-| `src/win.rs` | Unchanged Windows application module tree (compiled with `cfg(windows)`) |
+| `src/main.rs` and its modules | Windows application, unchanged |
+| `src/linux_main.rs` | Entry point of `quant-linux`; an empty stub on Windows |
 | `src/linux_app.rs` | Linux egui front-end, CLI helpers and UI tests |
-| `src/linux/*.rs` | Linux-only tool modules (phone, share, connect, restore, vision, narration, sorter, disk) included by `linux_app.rs` |
+| `src/linux/*.rs` | Linux tool modules included by `linux_app.rs` |
+| `packaging/linux` | Desktop entry and AppImage script |
 | `src/lib.rs` and its modules | Shared engine (`engine.rs`, `extras.rs`, `mega.rs`, `pictures.rs`, `split.rs`, `workshop.rs`, `system.rs`) |
 | `src/system.rs` | Platform modules: Windows Registry/Shell APIs, Linux freedesktop implementations |
 | `build.rs` | C++/WinRT capture and Windows libraries are compiled only on Windows |

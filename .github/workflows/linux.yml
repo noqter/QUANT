@@ -1,0 +1,45 @@
+name: Linux
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    # The oldest supported runner keeps the AppImage usable on older glibc.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build and test packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev \
+            libgl1-mesa-dev libegl1-mesa-dev ffmpeg desktop-file-utils
+      - name: Test the shared engine
+        # tests::pictures needs ONNX Runtime and the U-2-Net model.
+        run: cargo test --locked --lib -- --skip tests::pictures
+      - name: Test the Linux app
+        run: cargo test --locked --bin quant-linux
+      - name: Download linuxdeploy
+        env:
+          URL: https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
+          SHA256: c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/linuxdeploy" "$URL"
+          echo "$SHA256  $RUNNER_TEMP/linuxdeploy" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/linuxdeploy"
+      - name: Build the AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          desktop-file-validate packaging/linux/quant-linux.desktop
+          LINUXDEPLOY="$RUNNER_TEMP/linuxdeploy" packaging/linux/build-appimage.sh
+          dist/QUANT-*-x86_64.AppImage --version
+          dist/QUANT-*-x86_64.AppImage --list-tools
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QUANT-linux-x86_64
+          path: dist/*.AppImage
+          if-no-files-found: error
