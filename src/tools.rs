@@ -1382,6 +1382,10 @@ impl App {
             self.clicker(ui);
             return;
         }
+        if ty == "cover" {
+            self.cover_ui(ui);
+            return;
+        }
         if matches!(ty, "disk" | "uninstall") {
             self.storage.ui(ui, en, ty, self.a.hwnd != 0);
             return;

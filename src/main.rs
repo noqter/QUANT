@@ -2,6 +2,7 @@
 mod capture;
 mod clicker;
 mod connect;
+mod cover;
 mod controls;
 mod cues;
 mod deck;
@@ -451,6 +452,7 @@ struct App {
     sorter: sorter::Panel,
     share: share::Panel,
     shot: shot::Panel,
+    cover: cover::Panel,
     animate: Option<(Instant, Vec2, Vec2)>,
     /// Mode and scale of the size limits that Windows currently enforces.
     limits: Option<(bool, f32)>,
@@ -555,6 +557,7 @@ impl App {
             sorter: Default::default(),
             share: Default::default(),
             shot: Default::default(),
+            cover: Default::default(),
             animate: None,
             limits: None,
         };
@@ -821,6 +824,7 @@ impl eframe::App for App {
         self.mixer.stop_listening();
         self.a.quit.store(true, SeqCst);
         clicker::click_stop();
+        cover::hide();
         self.cancel.store(true, SeqCst);
         capture::shutdown(&self.a.hub);
         let _ = Keys.unregister_all();

@@ -1449,5 +1449,14 @@
     "action": "Start",
     "hint": "Word and Excel need LibreOffice, a smaller PDF needs Ghostscript. Both are free.",
     "formats": "PDF, Word, Excel, PowerPoint, images"
+  },
+  {
+    "id": "antiscreenshare",
+    "title": "Anti screen share",
+    "sub": "Whole screen black in captures",
+    "type": "cover",
+    "tags": "privacy screenshot screen share recording block black antiscreenshare obrazovka sdílení záznam černá krytí",
+    "group": "utils",
+    "category": "other"
   }
 ]

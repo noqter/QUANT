@@ -1449,5 +1449,14 @@
     "action": "Spustit",
     "hint": "Word a Excel potřebují LibreOffice, zmenšení PDF potřebuje Ghostscript. Obojí je zdarma.",
     "formats": "PDF, Word, Excel, PowerPoint, obrázky"
+  },
+  {
+    "id": "antiscreenshare",
+    "title": "Anti screen share",
+    "sub": "Celá obrazovka černá v záznamu",
+    "type": "cover",
+    "tags": "soukromí screenshot záznam sdílení obrazovky černá blokace krytí antiscreenshare",
+    "group": "utils",
+    "category": "other"
   }
 ]

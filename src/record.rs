@@ -125,6 +125,16 @@ pub(super) fn message(en: bool, code: &str) -> String {
             "Autoclicker už běží.",
             "Auto clicker is already running.",
         ),
+        "window" => tr(
+            en,
+            "Krytí nejde otevřít. Zkontroluj okno QUANT.",
+            "Can't open the cover. Check the QUANT window.",
+        ),
+        "capture" => tr(
+            en,
+            "Windows odmítl krytí skrýt před záznamem. Zkus to znovu po restartu QUANT.",
+            "Windows refused to hide the cover from capture. Restart QUANT and try again.",
+        ),
         "invalid" => tr(
             en,
             "Zkontroluj interval a počet bodů.",
@@ -2096,6 +2106,90 @@ impl App {
             }
             s.status.clear();
             s.confirm_clear = false;
+        }
+    }
+    pub fn cover_ui(&mut self, ui: &mut Ui) {
+        let en = self.p.en;
+        let t = |a, b| tr(en, a, b);
+        let small = controls::compact(ui);
+        let running = cover::active();
+        let banner = ui
+            .allocate_space(vec2(ui.available_width(), if small { 54. } else { 72. }))
+            .1;
+        let accent = if running { green() } else { TEXT };
+        ui.painter().rect_filled(
+            banner,
+            9,
+            if running {
+                BG.lerp_to_gamma(green(), 0.15)
+            } else {
+                FIELD
+            },
+        );
+        ui.painter()
+            .circle_filled(banner.left_center() + vec2(16., -10.), 4., accent);
+        let (status, detail) = if running {
+            (
+                t("Krytí běží", "Cover is on"),
+                t(
+                    "Záznam a sdílení vidí černou. Esc, F6 nebo kliknutí krytí vypne.",
+                    "Recordings and shares see black. Esc, F6 or a click turns it off.",
+                ),
+            )
+        } else {
+            (
+                t("Krytí je vypnuté", "Cover is off"),
+                t(
+                    "Přes celou obrazovku. Snímky a sdílení dostanou černou.",
+                    "Covers every monitor. Screenshots and shares get black.",
+                ),
+            )
+        };
+        for (text, offset, size, color, bold) in [
+            (status, -10., if small { 14. } else { 16. }, accent, true),
+            (detail, 11., if small { 12. } else { 14. }, MUTED, false),
+        ] {
+            ui.painter().text(
+                banner.left_center() + vec2(29., offset),
+                Align2::LEFT_CENTER,
+                text,
+                font(size, bold),
+                color,
+            );
+        }
+        ui.add_space(if small { 6. } else { 12. });
+        let label = if running {
+            t("Vypnout krytí", "Turn cover off")
+        } else {
+            t("Zapnout krytí", "Turn cover on")
+        };
+        if primary(ui, label) {
+            self.cover.message.clear();
+            if running {
+                cover::hide();
+            } else if let Err(e) = cover::show(en) {
+                self.cover.message = message(en, &e);
+            }
+        }
+        if !self.cover.message.is_empty() {
+            ui.colored_label(RED, &self.cover.message);
+        }
+        ui.add_space(if small { 6. } else { 12. });
+        for line in [
+            t(
+                "Krytí je okno QUANT přes všechny monitory. Obrazovka ho ukazuje, záznam dostane černou plochu.",
+                "The cover is a QUANT window over all monitors. Your screen shows it; captures get a black area.",
+            ),
+            t(
+                "Windows krytí skryje jen v programech, které snímají přes systém. Kamera, telefon namířený na obrazovku a zachytávání na úrovni ovladače ho zachytí.",
+                "Windows hides it only from tools that capture through the system. A camera, a phone pointed at the screen, or a driver-level capture still sees it.",
+            ),
+            t(
+                "Hry v režimu celé obrazovky mohou okno krytí překrýt.",
+                "Games in full-screen mode can draw over the cover.",
+            ),
+        ] {
+            hint(ui, line);
         }
     }
 }
