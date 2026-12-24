@@ -3,7 +3,11 @@
 //!
 //! Screen capture uses the freedesktop Screenshot portal, OCR uses Tesseract,
 //! and translation uses the same local Node helper as the Windows app.
-use super::{ACCENT, BG, FIELD, LINE, MUTED, RED, TEXT, tr};
+use super::{
+    ACCENT, BG, FIELD, LINE, MUTED, RED, TEXT,
+    caption::{Area, Caption, Problem},
+    tr,
+};
 use eframe::egui::{
     self, Button, ColorImage, Context, CursorIcon, Label, RichText, Sense, Stroke, StrokeKind,
     TextEdit, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
@@ -930,6 +934,7 @@ pub struct Reading {
 
 struct Reader {
     live: bool,
+    problem: Arc<Mutex<Option<Problem>>>,
     active: Arc<AtomicBool>,
     latest: Arc<Mutex<Option<Result<Reading>>>>,
 }
@@ -961,12 +966,23 @@ impl Reader {
         pair: Option<Languages>,
         ocr_lang: String,
         en: bool,
+        caption: bool,
     ) -> Self {
         let active = Arc::new(AtomicBool::new(true));
         let latest = Arc::new(Mutex::new(None));
         let flag = active.clone();
         let slot = latest.clone();
+        let problem = Arc::new(Mutex::new(None));
+        let trouble = problem.clone();
         thread::spawn(move || {
+            let region = Area {
+                x: uv.min.x as f64,
+                y: uv.min.y as f64,
+                w: uv.width() as f64,
+                h: uv.height() as f64,
+            };
+            let caption = (live && caption && pair.is_some())
+                .then(|| Caption::start(region, img.dimensions(), flag.clone()));
             let mut previous = String::new();
             let mut copied = false;
             let mut result = translator_result();
@@ -982,17 +998,25 @@ impl Reader {
                     let img = if let Some(img) = initial.take() {
                         img
                     } else {
-                        let full = grab_screen().map_err(|e| {
-                            format!(
-                                "{} · {e}",
-                                tr(
-                                    en,
-                                    "Snímek obrazovky se nezdařil.",
-                                    "Screen capture failed."
+                        loop {
+                            let mut full = grab_screen().map_err(|e| {
+                                format!(
+                                    "{} · {e}",
+                                    tr(
+                                        en,
+                                        "Snímek obrazovky se nezdařil.",
+                                        "Screen capture failed."
+                                    )
                                 )
-                            )
-                        })?;
-                        crop_uv(&full, uv)
+                            })?;
+                            if caption
+                                .as_ref()
+                                .is_none_or(|c| c.clean(&mut full, region))
+                                || !flag.load(SeqCst)
+                            {
+                                break crop_uv(&full, uv);
+                            }
+                        }
                     };
                     if last_image.as_ref() != Some(&img) {
                         let source_lang = pair
@@ -1056,6 +1080,10 @@ impl Reader {
                     break;
                 }
                 let stop = update.is_err() || !live;
+                if let Some(caption) = &caption {
+                    caption.show(&result.text);
+                    *trouble.lock().unwrap() = caption.problem();
+                }
                 *slot.lock().unwrap() = Some(update);
                 ctx.request_repaint();
                 if stop {
@@ -1069,6 +1097,7 @@ impl Reader {
         });
         Self {
             live,
+            problem,
             active,
             latest,
         }
@@ -1102,6 +1131,7 @@ pub struct Panel {
     preview: Option<TextureHandle>,
     shown: bool,
     ocr_lang: String,
+    hide_caption: bool,
 }
 
 impl Panel {
@@ -1257,6 +1287,26 @@ impl Panel {
                 };
                 ui.colored_label(ACCENT, info);
             });
+            let problem = self.job.as_ref().and_then(|j| *j.problem.lock().unwrap());
+            if let Some(problem) = problem {
+                ui.colored_label(
+                    MUTED,
+                    match problem {
+                        Problem::Desktop => t(
+                            "Tahle plocha neumí titulky nad okny. Překlad běží jen tady.",
+                            "This desktop can't show subtitles over windows. The translation is only here.",
+                        ),
+                        Problem::Over => t(
+                            "Text pod titulky se nečte. Vyber menší oblast a přečte se celá.",
+                            "Text under the subtitles isn't read. Select a smaller area to read all of it.",
+                        ),
+                        Problem::Screens => t(
+                            "Změna monitoru. Pro titulky vyfoť obrazovku znovu.",
+                            "Display changed. Capture the screen again to get subtitles back.",
+                        ),
+                    },
+                );
+            }
         }
 
         let selected = if file_mode {
@@ -1514,10 +1564,26 @@ impl Panel {
                         pair,
                         self.ocr_lang.clone(),
                         en,
+                        !self.hide_caption,
                     ));
                     self.clear();
                     ctx.request_repaint();
                     return;
+                }
+                if translate && !file_mode {
+                    let mut visible = !self.hide_caption;
+                    if ui
+                        .checkbox(
+                            &mut visible,
+                            t(
+                                "Zobrazovat titulky nad ostatními okny",
+                                "Show subtitles over other windows",
+                            ),
+                        )
+                        .changed()
+                    {
+                        self.hide_caption = !visible;
+                    }
                 }
                 if !translate
                     && ui
@@ -1679,6 +1745,7 @@ mod tests {
             None,
             "en".into(),
             true,
+            false,
         );
         let start = Instant::now();
         loop {
@@ -1701,5 +1768,77 @@ mod tests {
     fn portal_screenshot_works() {
         let img = grab_screen().unwrap();
         assert!(img.width() > 100 && img.height() > 100);
+    }
+
+    #[test]
+    fn captions_can_be_switched_off_before_going_live() {
+        let ctx = Context::default();
+        let mut panel = Panel {
+            agreed: true,
+            still: Some(Still::new(&ctx, image::RgbImage::new(64, 36))),
+            ..Default::default()
+        };
+        let label = "Show subtitles over other windows";
+        let mut run = |panel: &mut Panel, translate: bool, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(pos2(0., 0.), vec2(700., 700.))),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| panel.ui(ui, true, Path::new("/tmp"), translate));
+            });
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == label => Some(t.pos),
+                _ => None,
+            })
+        };
+        run(&mut panel, true, vec![]);
+        let at = run(&mut panel, true, vec![]).unwrap() + vec2(4., 6.);
+        for pressed in [true, false] {
+            let click = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            run(&mut panel, true, vec![egui::Event::PointerMoved(at), click]);
+        }
+        assert!(panel.hide_caption);
+        // Live OCR has nothing to translate.
+        assert_eq!(run(&mut panel, false, vec![]), None);
+    }
+
+    /// Reads and captions the current desktop for a while without Google, to
+    /// check by eye that captions are never read back:
+    /// `QUANT_REGION=0,0,1,1 cargo test --bin quant-linux captions_by_hand -- --ignored --nocapture`
+    #[test]
+    #[ignore = "shows captions on the current desktop"]
+    fn captions_by_hand() {
+        let region = std::env::var("QUANT_REGION").unwrap_or_else(|_| "0,0,1,0.5".into());
+        let v: Vec<f32> = region.split(',').map(|n| n.parse().unwrap()).collect();
+        let uv = egui::Rect::from_min_size(pos2(v[0], v[1]), vec2(v[2], v[3]));
+        let same = Languages {
+            source: "en".into(),
+            target: "en".into(),
+        };
+        let img = grab_screen().unwrap();
+        let ctx = Context::default();
+        let reader = Reader::start(ctx, img, uv, true, Some(same), "en".into(), true, true);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(15) {
+            if let Some(reading) = reader.poll() {
+                let reading = reading.unwrap();
+                println!(
+                    "#{} {:.1}s {:?} {:?}",
+                    reading.count,
+                    start.elapsed().as_secs_f32(),
+                    reader.problem.lock().unwrap(),
+                    reading.source
+                );
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 }

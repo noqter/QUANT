@@ -31,6 +31,8 @@ use std::{
 mod apps;
 #[path = "linux/audio.rs"]
 mod audio;
+#[path = "linux/caption.rs"]
+mod caption;
 #[path = "linux/clicker.rs"]
 mod clicker;
 #[path = "linux/colour.rs"]
