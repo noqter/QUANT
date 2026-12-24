@@ -1467,5 +1467,23 @@
     "tags": "soukromí screenshot záznam sdílení obrazovky černá blokace krytí antiscreenshare",
     "group": "utils",
     "category": "other"
+  },
+  {
+    "id": "vblur",
+    "type": "file",
+    "category": "media",
+    "group": "video",
+    "title": "Rozmazat oblast",
+    "sub": "Skrýt soukromé údaje v záznamu",
+    "formats": "MP4, MOV, MKV, WebM, AVI",
+    "label": "Zakrytí",
+    "options": {
+      "blur": "Silné rozmazání",
+      "black": "Černý obdélník"
+    },
+    "opt": "blur",
+    "hint": "Každá oblast platí pro celý klip a zůstává na místě. Pro hesla a kódy použij černý obdélník. Původní soubor se nemění a dál ukazuje vše.",
+    "action": "Uložit zakrytou kopii",
+    "tags": "blur blurred hide censor redact pixelate mosaic privacy sensitive password email face black box rozmazat rozmazání skrýt začernit cenzura soukromí heslo"
   }
 ]

@@ -1,3 +1,4 @@
+pub mod blur;
 pub mod workshop;
 mod split;
 pub mod document;

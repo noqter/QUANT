@@ -1467,5 +1467,23 @@
     "tags": "privacy screenshot screen share recording block black antiscreenshare obrazovka sdílení záznam černá krytí",
     "group": "utils",
     "category": "other"
+  },
+  {
+    "id": "vblur",
+    "type": "file",
+    "category": "media",
+    "group": "video",
+    "title": "Blur area",
+    "sub": "Hide private details in a recording",
+    "formats": "MP4, MOV, MKV, WebM, AVI",
+    "label": "Cover with",
+    "options": {
+      "blur": "Strong blur",
+      "black": "Black box"
+    },
+    "opt": "blur",
+    "hint": "Every area covers the whole clip and stays in place. For passwords and codes use the black box. The original file stays untouched and still shows everything.",
+    "action": "Save covered copy",
+    "tags": "blur blurred hide censor redact pixelate mosaic privacy sensitive password email face black box rozmazat rozmazání skrýt začernit cenzura soukromí heslo"
   }
 ]

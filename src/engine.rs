@@ -214,7 +214,7 @@ pub fn dependencies() -> std::collections::BTreeMap<&'static str, Vec<&'static s
     if !on_path("ffprobe.exe") {
         media.push("ffprobe");
     }
-    for id in ["fit", "reframe", "voicesplit"] {
+    for id in ["fit", "reframe", "voicesplit", "vblur"] {
         missing.insert(id, media.clone());
     }
     if !on_path("node.exe") {
@@ -880,6 +880,7 @@ fn every_error_has_english_text() {
         include_str!("mega.rs"),
         include_str!("system.rs"),
         include_str!("workshop.rs"),
+        include_str!("blur.rs"),
     ] {
         for line in source.lines().filter(|l| ["Err(", "ok_or", "map_err", "unwrap_or("].iter().any(|k| l.contains(k))) {
             for text in line.split('"').skip(1).step_by(2) {
@@ -1146,6 +1147,7 @@ pub fn process_many(job: Job, output: &Path, cancel: &AtomicBool) -> Result<Vec<
         .collect::<String>();
     let path = match kind {
         "fit" | "reframe" => crate::workshop::video(&job, dir, &stem, cancel)?,
+        "vblur" => crate::blur::video(&job, dir, &stem, cancel)?,
         "mega" => crate::mega::convert(&job, dir, &stem, cancel)?,
         "paper" => crate::document::process(&job, dir, &stem, cancel)?,
         k if ONLINE.contains(&k) => download::fetch(&job, dir, cancel)?,
