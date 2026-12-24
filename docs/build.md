@@ -29,7 +29,7 @@ If you already have the matching portable package, you can instead run `.\restor
 
 ```powershell
 .\sestavit.ps1 -Test
-.\tools\node.exe --test ui\mcp.test.cjs ui\phone.test.cjs
+.\tools\node.exe --test ui\mcp.test.cjs ui\phone.test.cjs ui\apps.test.cjs
 $check = Start-Process .\QUANT.exe -ArgumentList '--check-package' -Wait -PassThru -WindowStyle Hidden
 if ($check.ExitCode -ne 0) { throw 'QUANT package check failed' }
 ```

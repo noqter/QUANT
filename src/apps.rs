@@ -504,7 +504,9 @@ impl Panel {
         let progress = self.progress.clone();
         self.spawn(move || {
             let r = run(&["get", &repo, &tag, &asset, &folder], &copy, &progress);
-            let path = r.ok.then(|| PathBuf::from(r.path));
+            // Take only a file that sits right in the chosen folder.
+            let path = PathBuf::from(&r.path);
+            let path = (r.ok && path.parent() == Some(Path::new(&folder))).then_some(path);
             Msg::Saved(path, r.error)
         });
         ctx.request_repaint();
@@ -583,6 +585,11 @@ impl Panel {
                             en,
                             "tohle vydání nemá soubor pro Windows",
                             "this release has no Windows file",
+                        ),
+                        "Bad host" | "Bad name" | "Bad repo" | "Name in use" => tr(
+                            en,
+                            "soubor z GitHubu neprošel kontrolou",
+                            "the file from GitHub did not pass the check",
                         ),
                         _ => e.as_str(),
                     }
