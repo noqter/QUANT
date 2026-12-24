@@ -1467,5 +1467,14 @@
     "tags": "soukromí screenshot záznam sdílení obrazovky černá blokace krytí antiscreenshare",
     "group": "utils",
     "category": "other"
+  },
+  {
+    "id": "apps",
+    "title": "Stahování aplikací",
+    "sub": "Aplikace zdarma z GitHubu",
+    "type": "apps",
+    "tags": "aplikace programy stazeni stahnout instalace github vydani release installer zdarma open source",
+    "group": "utils",
+    "category": "other"
   }
 ]

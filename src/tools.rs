@@ -1444,6 +1444,10 @@ impl App {
             symbols::ui(ui, en, &mut self.symbols);
             return;
         }
+        if ty == "apps" {
+            self.apps.ui(ui, en);
+            return;
+        }
         if ty == "clicker" {
             self.clicker(ui);
             return;

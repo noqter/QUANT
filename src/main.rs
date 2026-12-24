@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod apps;
 mod capture;
 mod clicker;
 mod connect;
@@ -480,6 +481,7 @@ struct App {
     /// Switch between the two layouts after this frame.
     flip: bool,
     symbols: symbols::Panel,
+    apps: apps::Panel,
     cover: cover::Panel,
     /// Mode and scale of the size limits that Windows currently enforces.
     limits: Option<(bool, bool, f32)>,
@@ -590,6 +592,7 @@ impl App {
             shot: Default::default(),
             flip: false,
             symbols: Default::default(),
+            apps: Default::default(),
             cover: Default::default(),
             limits: None,
         };

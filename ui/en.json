@@ -1467,5 +1467,14 @@
     "tags": "privacy screenshot screen share recording block black antiscreenshare obrazovka sdílení záznam černá krytí",
     "group": "utils",
     "category": "other"
+  },
+  {
+    "id": "apps",
+    "title": "App downloader",
+    "sub": "Free apps from GitHub Releases",
+    "type": "apps",
+    "tags": "apps app download install github release latest installer free open source program application stahnout aplikace programy instalace",
+    "group": "utils",
+    "category": "other"
   }
 ]
