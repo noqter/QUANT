@@ -9,6 +9,7 @@ mod deck;
 mod display;
 mod firewall;
 mod flow;
+mod glass;
 mod layout;
 mod look;
 mod limiter;
@@ -519,6 +520,7 @@ impl App {
             };
             RegisterRawInputDevices(&mouse, 1, size_of::<RAWINPUTDEVICE>() as u32);
         }
+        glass::attach(hwnd, p.look.glass);
         let a = AppHandle {
             ctx: cc.egui_ctx.clone(),
             hwnd,
@@ -980,6 +982,7 @@ fn main() -> eframe::Result {
         .with_title(title)
         .with_visible(!autostart_launch() || hello_launch(&p))
         .with_icon(logo())
+        .with_transparent(p.look.glass)
         .with_decorations(false)
         .with_resizable(true)
         .with_maximize_button(!p.compact || p.free_size)

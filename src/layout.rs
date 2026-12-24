@@ -12,6 +12,19 @@ pub const MUTED: Color32 = Color32::from_rgb(182, 182, 191);
 pub const DEFAULT_ACCENT: Color32 = Color32::from_rgb(96, 229, 160);
 pub const RED: Color32 = Color32::from_rgb(255, 116, 126);
 static ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+static GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The background. With liquid glass it keeps some transparency, so the
+/// frosted backdrop of Windows shows through.
+pub fn bg() -> Color32 {
+    if GLASS.load(SeqCst) {
+        Color32::from_rgba_unmultiplied(11, 11, 14, 168)
+    } else {
+        BG
+    }
+}
+pub fn set_glass(on: bool) {
+    GLASS.store(on, SeqCst)
+}
 /// The accent colour. Green unless the user picked another one.
 pub fn green() -> Color32 {
     let [r, g, b, a] = ACCENT.load(SeqCst).to_le_bytes();
@@ -85,7 +98,7 @@ pub fn theme(ctx: &Context) -> HashMap<String, TextureHandle> {
     style.interaction.tooltip_grace_time = 0.;
     style.spacing.tooltip_width = 300.;
     v.window_fill = PANEL;
-    v.panel_fill = BG;
+    v.panel_fill = bg();
     v.extreme_bg_color = FIELD;
     v.faint_bg_color = FIELD;
     v.selection.bg_fill = Color32::from_gray(72);
@@ -1592,7 +1605,7 @@ impl App {
         }
         if self.preview.is_some() {
             CentralPanel::default()
-                .frame(Frame::new().fill(BG))
+                .frame(Frame::new().fill(bg()))
                 .show(ctx, |ui| self.preview_ui(ui));
             return;
         }
@@ -1611,7 +1624,7 @@ impl App {
                 return;
             }
             CentralPanel::default()
-                .frame(Frame::new().fill(BG).inner_margin(9))
+                .frame(Frame::new().fill(bg()).inner_margin(9))
                 .show(ctx, |ui| {
                     ui.spacing_mut().item_spacing = vec2(6., 6.);
                     self.feedback_ui(ui);
@@ -1673,7 +1686,7 @@ impl App {
         CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(BG)
+                    .fill(bg())
                     .inner_margin(Margin::symmetric(pad as i8, 0)),
             )
             .show(ctx, |ui| {

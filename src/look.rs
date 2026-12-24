@@ -26,6 +26,8 @@ pub struct Settings {
     pub uses: std::collections::BTreeMap<String, u32>,
     pub corner: usize,
     pub opacity: u8,
+    /// Liquid glass: a frosted backdrop behind a see-through background.
+    pub glass: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -38,6 +40,7 @@ impl Default for Settings {
             uses: Default::default(),
             corner: 0,
             opacity: 91,
+            glass: false,
         }
     }
 }
@@ -48,6 +51,7 @@ impl Settings {
 }
 pub fn apply(ctx: &Context, s: &Settings) {
     layout::set_accent(s.accent);
+    layout::set_glass(s.glass);
     let time = if system_motion() {
         layout::MOTION * s.motion.min(300) as f32 / 100.
     } else {
@@ -60,6 +64,7 @@ pub fn apply(ctx: &Context, s: &Settings) {
         } else {
             eframe::egui::style::ScrollAnimation::none()
         };
+        style.visuals.panel_fill = layout::bg();
     });
 }
 /// False when animations are turned off in Windows accessibility settings.
@@ -247,6 +252,19 @@ impl App {
             ) {
                 look.hidden.clear();
             }
+        }
+        let mut glass = look.glass;
+        if setting(
+            ui,
+            &mut glass,
+            t("Liquid glass", "Liquid glass"),
+            t(
+                "Průsvitné pozadí s rozmazaným sklem. Zapne se po novém spuštění QUANTu.",
+                "A see-through background with frosted glass. It turns on after the next start of QUANT.",
+            ),
+            false,
+        ) {
+            look.glass = glass;
         }
         ui.add_space(8.);
         if layout::action_cell(ui, t("Výchozí vzhled", "Reset look"), false) {
