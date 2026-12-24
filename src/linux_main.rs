@@ -4,6 +4,8 @@
 #[cfg(not(windows))]
 #[path = "linux_app.rs"]
 mod linux_app;
+#[cfg(not(windows))]
+mod symbols;
 
 #[cfg(not(windows))]
 fn main() -> eframe::Result {

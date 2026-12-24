@@ -273,6 +273,7 @@ pub fn dependencies() -> std::collections::BTreeMap<&'static str, Vec<&'static s
         "disk",
         "uninstall",
         "rotate",
+        "symbols",
     ] {
         missing.insert(id, Vec::new());
     }

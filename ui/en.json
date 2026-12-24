@@ -1449,5 +1449,14 @@
     "action": "Start",
     "hint": "Word and Excel need LibreOffice, a smaller PDF needs Ghostscript. Both are free.",
     "formats": "PDF, Word, Excel, PowerPoint, images"
+  },
+  {
+    "id": "symbols",
+    "title": "Symbol library",
+    "sub": "Click a symbol and it is copied",
+    "type": "symbols",
+    "tags": "symbol character characters arrows math currency quotes stars shapes numbers greek music nature cards copy clipboard unicode znaky symboly kopirovat",
+    "group": "utils",
+    "category": "other"
   }
 ]

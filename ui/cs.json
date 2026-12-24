@@ -1449,5 +1449,14 @@
     "action": "Spustit",
     "hint": "Word a Excel potřebují LibreOffice, zmenšení PDF potřebuje Ghostscript. Obojí je zdarma.",
     "formats": "PDF, Word, Excel, PowerPoint, obrázky"
+  },
+  {
+    "id": "symbols",
+    "title": "Knihovna symbolů",
+    "sub": "Klikni na symbol a zkopíruje se",
+    "type": "symbols",
+    "tags": "symbol znak znaky šipky matematika měny uvozovky hvězdy tvary čísla řečtina hudba příroda karty kopírovat schránka unicode",
+    "group": "utils",
+    "category": "other"
   }
 ]

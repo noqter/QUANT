@@ -1378,6 +1378,10 @@ impl App {
             "pulse" => return self.suite.pulse(ui, en, &mut self.p.suite),
             _ => {}
         }
+        if ty == "symbols" {
+            symbols::ui(ui, en, &mut self.symbols);
+            return;
+        }
         if ty == "clicker" {
             self.clicker(ui);
             return;

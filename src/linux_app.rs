@@ -273,7 +273,7 @@ fn supported(t: &Tool) -> bool {
             | "sorter" | "disk" | "narration" | "wificam" | "clipboard" | "restore" | "translate"
             | "ocr" | "capture" | "clipping" | "screenshot" | "mixer" | "microphone" | "voice"
             | "wifimic" | "touchpad" | "second" | "speaker" | "clicker" | "display" | "uninstall"
-            | "limiter" | "netcheck"
+            | "limiter" | "netcheck" | "symbols"
     )
 }
 
@@ -887,6 +887,7 @@ struct LinuxApp {
     colour: colour::Panel,
     limiter: limiter::Panel,
     netcheck: quant::netcheck::Test,
+    symbols: crate::symbols::Panel,
     hub: screen::Hub,
     shot: screen::Shot,
 }
@@ -943,6 +944,7 @@ impl LinuxApp {
             colour,
             limiter: limiter::Panel::default(),
             netcheck: Default::default(),
+            symbols: Default::default(),
             hub,
             shot: screen::Shot::default(),
         }
@@ -1650,6 +1652,7 @@ impl LinuxApp {
             "microphone" => self.audio.microphone(ui, en, &mut self.p.audio),
             "voice" => self.audio.voice(ui, en, &mut self.p.audio),
             "clicker" => self.clicker.ui(ui, en, &mut self.p.clicker),
+            "symbols" => crate::symbols::ui(ui, en, &mut self.symbols),
             "display" => self.colour.ui(ui, en, &mut self.p.colour),
             "uninstall" => self.apps.ui(ui, en),
             "limiter" => self.limiter.ui(ui, en, &mut self.p.limiter),
@@ -3614,7 +3617,7 @@ mod tests {
         let en = catalog(true);
         let cs = catalog(false);
         assert_eq!(en.len(), cs.len());
-        assert_eq!(cs.len(), 101);
+        assert_eq!(cs.len(), 102);
         let icons: HashMap<String, String> =
             serde_json::from_str(include_str!("../ui/icons.json")).unwrap();
         for t in &en {
@@ -3853,7 +3856,7 @@ mod tests {
         let en = catalog(true);
         let missing: Vec<_> = en.iter().filter(|t| !supported(t)).map(|t| &t.id).collect();
         assert!(missing.is_empty(), "{missing:?}");
-        assert_eq!(en.len(), 101);
+        assert_eq!(en.len(), 102);
     }
 
     #[test]

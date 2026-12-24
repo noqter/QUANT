@@ -27,6 +27,7 @@ mod sorter;
 mod sound;
 mod storage;
 mod suite;
+mod symbols;
 mod tools;
 mod updates;
 mod vision;
@@ -451,6 +452,7 @@ struct App {
     sorter: sorter::Panel,
     share: share::Panel,
     shot: shot::Panel,
+    symbols: symbols::Panel,
     animate: Option<(Instant, Vec2, Vec2)>,
     /// Mode and scale of the size limits that Windows currently enforces.
     limits: Option<(bool, f32)>,
@@ -555,6 +557,7 @@ impl App {
             sorter: Default::default(),
             share: Default::default(),
             shot: Default::default(),
+            symbols: Default::default(),
             animate: None,
             limits: None,
         };
