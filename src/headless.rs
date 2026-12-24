@@ -68,6 +68,19 @@ pub(super) fn mock() -> App {
     }
 }
 #[test]
+fn symbols_are_in_the_font() {
+    let a = mock();
+    let ctx = a.a.ctx.clone();
+    let _ = ctx.run(Default::default(), |_| {});
+    let missing: Vec<&str> = symbols::GROUPS
+        .iter()
+        .flat_map(|g| g.symbols.iter().copied())
+        .filter(|s| !ctx.fonts(|f| f.has_glyphs(&FontId::proportional(17.), s)))
+        .collect();
+    println!("MISSING {} {missing:?}", missing.len());
+    assert!(missing.is_empty(), "{missing:?}");
+}
+#[test]
 fn screens() {
     let mut a = mock();
     let ctx = a.a.ctx.clone();
