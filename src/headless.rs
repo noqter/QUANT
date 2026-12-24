@@ -65,6 +65,7 @@ pub(super) fn mock() -> App {
         shot: Default::default(),
         flip: false,
         symbols: Default::default(),
+        apps: Default::default(),
         cover: Default::default(),
         limits: None,
     }
@@ -76,7 +77,7 @@ fn screens() {
     for en in [false, true] {
         a.p.en = en;
         a.items = catalog(en);
-        assert_eq!(a.items.len(), 103);
+        assert_eq!(a.items.len(), 104);
         for id in ["island", "portal", "deck", "pulse", "pocket"] {
             assert!(!a.items.iter().any(|t| t["id"] == id));
         }
@@ -283,6 +284,9 @@ fn preview() {
             ("limiter", 0),
             ("netcheck", 0),
             ("symbols", 0),
+            ("apps", 0),
+            ("appdetail", 0),
+            ("appprogress", 0),
             ("cover", 0),
             ("netrun", 0),
             ("paper", 0),
@@ -358,7 +362,7 @@ fn preview() {
                     | "narration"
                     | "instagramvideo"
                     | "instagramaudio"
-                    | "fit" | "voicesplit" | "reframe" | "duplicate" | "restore" | "limiter" | "downloads" | "netcheck" | "netrun" | "paper" | "symbols" | "cover"
+                    | "fit" | "voicesplit" | "reframe" | "duplicate" | "restore" | "limiter" | "downloads" | "netcheck" | "netrun" | "paper" | "symbols" | "apps" | "appdetail" | "appprogress" | "cover"
                     | "wifimic"
                     | "wificam"
                     | "touchpad"
@@ -441,6 +445,7 @@ fn preview() {
                 "netcheck" | "netrun" => 99,
                 "paper" => 100,
                 "symbols" => 101,
+                "apps" | "appdetail" | "appprogress" => 103,
                 "cover" => 102,
                 "wifimic" => 73,
                 "wificam" => 74,
@@ -509,6 +514,12 @@ fn preview() {
             };
             if name == "sample" {
                 a.tool.sample(&ctx);
+            }
+            if name == "appdetail" {
+                a.apps.demo();
+            }
+            if name == "appprogress" {
+                a.apps.demo_progress();
             }
             a.tabs = Default::default();
             if matches!(name, "tabs" | "manytabs") {
