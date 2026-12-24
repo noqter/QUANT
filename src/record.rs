@@ -20,6 +20,8 @@ pub struct Panel {
     pub needs_source: bool,
 }
 const REPORTS: &str = "https://github.com/noqter/QUANT/issues";
+/// Everyone who wrote code in the project. Bots are left out.
+const CREDITS: [&str; 4] = ["noqter", "paid4j", "piolunson", "AriCuteGirl"];
 
 // The public draft is deliberately separate from private notes and file paths.
 fn issue_url(id: &str, title: &str, description: &str) -> Option<String> {
@@ -1731,6 +1733,24 @@ impl App {
         if controls::choice(ui, r, t("Spustit průvodce", "Replay welcome tour"), false).clicked() {
             self.guide.start();
         }
+        ui.add_space(10.);
+        ui.label(RichText::new(t("Zásluhy", "Credits")).size(12.).strong());
+        ui.label(
+            RichText::new(t(
+                "Lidé, kteří tvoří QUANT. Klikni na jméno a otevře se jeho GitHub.",
+                "People who build QUANT. Click a name to open their GitHub.",
+            ))
+            .size(11.)
+            .color(MUTED),
+        );
+        ui.horizontal_wrapped(|ui| {
+            for name in CREDITS {
+                if ui.link(RichText::new(name).size(12.)).clicked() {
+                    ui.ctx()
+                        .open_url(OpenUrl::new_tab(format!("https://github.com/{name}")));
+                }
+            }
+        });
         ui.add_space(10.);
         ui.horizontal(|ui| {
             ui.label(
