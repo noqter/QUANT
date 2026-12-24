@@ -13,14 +13,15 @@ pub const DEFAULT_ACCENT: Color32 = Color32::from_rgb(96, 229, 160);
 pub const RED: Color32 = Color32::from_rgb(255, 116, 126);
 static ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
 static GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The background of the liquid glass look. It keeps enough darkness that the
+/// text stays readable over a white wallpaper.
+pub fn glass_bg() -> Color32 {
+    Color32::from_rgba_unmultiplied(11, 11, 14, 215)
+}
 /// The background. With liquid glass it keeps some transparency, so the
 /// frosted backdrop of Windows shows through.
 pub fn bg() -> Color32 {
-    if GLASS.load(SeqCst) {
-        Color32::from_rgba_unmultiplied(11, 11, 14, 168)
-    } else {
-        BG
-    }
+    if GLASS.load(SeqCst) { glass_bg() } else { BG }
 }
 pub fn set_glass(on: bool) {
     GLASS.store(on, SeqCst)

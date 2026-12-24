@@ -520,7 +520,6 @@ impl App {
             };
             RegisterRawInputDevices(&mouse, 1, size_of::<RAWINPUTDEVICE>() as u32);
         }
-        glass::attach(hwnd, p.look.glass);
         let a = AppHandle {
             ctx: cc.egui_ctx.clone(),
             hwnd,
@@ -535,7 +534,7 @@ impl App {
         } else {
             layout::theme(&a.ctx)
         };
-        look::apply(&a.ctx, &p.look);
+        look::apply(&a.ctx, &p.look, hwnd);
         let tray = tray(&a, p.en).ok();
         let h = a.clone();
         GlobalHotKeyEvent::set_event_handler(Some(move |ev| capture::shortcut(&h, ev)));
@@ -814,7 +813,7 @@ impl eframe::App for App {
         }
         if self.icons.is_empty() {
             self.icons = layout::theme(ctx);
-            look::apply(ctx, &self.p.look);
+            look::apply(ctx, &self.p.look, self.a.hwnd);
             ctx.request_repaint();
             return;
         }
@@ -982,7 +981,9 @@ fn main() -> eframe::Result {
         .with_title(title)
         .with_visible(!autostart_launch() || hello_launch(&p))
         .with_icon(logo())
-        .with_transparent(p.look.glass)
+        // The window is always transparent, so the liquid glass switch can
+        // work at any time without a restart.
+        .with_transparent(true)
         .with_decorations(false)
         .with_resizable(true)
         .with_maximize_button(!p.compact || p.free_size)

@@ -865,7 +865,7 @@ fn windows_light_mode_keeps_the_dark_look() {
     for system in [Theme::Light, Theme::Dark] {
         let ctx = Context::default();
         layout::theme(&ctx);
-        look::apply(&ctx, &Default::default());
+        look::apply(&ctx, &Default::default(), 0);
         // Windows reports its theme only with the first frame.
         let _ = ctx.run(
             RawInput {
@@ -2252,7 +2252,7 @@ fn motion_settles() {
     let ctx = a.a.ctx.clone();
     a.p.compact = true;
     a.p.en = true;
-    look::apply(&ctx, &a.p.look);
+    look::apply(&ctx, &a.p.look, 0);
     let size = vec2(476., 300.);
     let folder = std::env::var("QUANT_TEST_MOTION").ok();
     let mut tex = HashMap::<TextureId, ColorImage>::new();

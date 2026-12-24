@@ -49,9 +49,10 @@ impl Settings {
         (self.opacity.clamp(20, 100) as f32 * 2.55).round() as u8
     }
 }
-pub fn apply(ctx: &Context, s: &Settings) {
+pub fn apply(ctx: &Context, s: &Settings, hwnd: isize) {
     layout::set_accent(s.accent);
     layout::set_glass(s.glass);
+    glass::attach(hwnd, s.glass);
     let time = if system_motion() {
         layout::MOTION * s.motion.min(300) as f32 / 100.
     } else {
@@ -259,8 +260,8 @@ impl App {
             &mut glass,
             t("Liquid glass", "Liquid glass"),
             t(
-                "Průsvitné pozadí s rozmazaným sklem. Zapne se po novém spuštění QUANTu.",
-                "A see-through background with frosted glass. It turns on after the next start of QUANT.",
+                "Průsvitné pozadí s rozmazaným sklem. Změna je vidět hned.",
+                "A see-through background with frosted glass. The change shows at once.",
             ),
             false,
         ) {
@@ -275,7 +276,12 @@ impl App {
             };
         }
         if *look != before {
-            apply(ui.ctx(), look);
+            apply(ui.ctx(), look, self.a.hwnd);
+            ui.ctx().request_repaint();
         }
     }
 }
+
+#[cfg(test)]
+#[path = "look_tests.rs"]
+mod tests;

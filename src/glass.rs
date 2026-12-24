@@ -1,40 +1,78 @@
 //! Liquid glass: a frosted backdrop behind the window.
 //!
-//! Windows 11 22H2 and later draw acrylic behind the client area. Older
-//! versions fall back to the blur-behind effect of Windows 10. Without either
-//! the window stays as it is, so the look never breaks the app.
+//! `SetWindowCompositionAttribute` with the acrylic policy blurs the desktop
+//! behind the window. It works on Windows 10 and 11, on undecorated windows,
+//! and it can change at any time, so the switch needs no restart.
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::Graphics::Dwm::*;
 
-const DWMSBT_NONE: DWM_SYSTEMBACKDROP_TYPE = 0;
+#[repr(C)]
+struct AccentPolicy {
+    state: i32,
+    flags: i32,
+    /// ABGR with the alpha in the top byte.
+    color: u32,
+    animation: i32,
+}
 
-fn set(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: i32) -> bool {
+#[repr(C)]
+struct CompositionData {
+    attribute: i32,
+    data: *mut std::ffi::c_void,
+    size: usize,
+}
+
+const WCA_ACCENT_POLICY: i32 = 19;
+const ACCENT_DISABLED: i32 = 0;
+const ACCENT_ENABLE_BLURBEHIND: i32 = 3;
+const ACCENT_ENABLE_ACRYLICBLURBEHIND: i32 = 4;
+/// Dark tint, then the app draws its own background over it.
+const TINT: u32 = 0xB40B0B0E;
+
+type SetComposition = unsafe extern "system" fn(HWND, *mut CompositionData) -> i32;
+
+fn set_composition() -> Option<SetComposition> {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    const DLL: &[u16] = &[117, 115, 101, 114, 51, 50, 46, 100, 108, 108, 0];
+    const NAME: &[u8] = b"SetWindowCompositionAttribute\0";
     unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            attribute as u32,
-            &value as *const i32 as *const std::ffi::c_void,
-            std::mem::size_of::<i32>() as u32,
-        ) == 0
+        let user32 = GetModuleHandleW(DLL.as_ptr());
+        if user32.is_null() {
+            return None;
+        }
+        let proc = GetProcAddress(user32, NAME.as_ptr())?;
+        Some(std::mem::transmute(proc))
     }
 }
 
-/// Turns the backdrop on or off. Call it once the window exists.
+fn apply(hwnd: HWND, state: i32) -> bool {
+    let Some(set) = set_composition() else {
+        return false;
+    };
+    let mut policy = AccentPolicy {
+        state,
+        flags: 2,
+        color: TINT,
+        animation: if state == ACCENT_DISABLED { 0 } else { 1 },
+    };
+    let mut data = CompositionData {
+        attribute: WCA_ACCENT_POLICY,
+        data: &mut policy as *mut AccentPolicy as *mut std::ffi::c_void,
+        size: std::mem::size_of::<AccentPolicy>(),
+    };
+    unsafe { set(hwnd, &mut data) != 0 }
+}
+
+/// Turns the frosted backdrop on or off. It can run at any time.
 pub fn attach(hwnd: isize, on: bool) {
+    if hwnd == 0 {
+        return;
+    }
     let hwnd = hwnd as HWND;
     if !on {
-        set(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE);
+        apply(hwnd, ACCENT_DISABLED);
         return;
     }
-    set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
-    if set(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW) {
-        return;
-    }
-    // Windows 10 has no backdrop attribute. Blur the desktop behind instead.
-    unsafe {
-        let mut blur: DWM_BLURBEHIND = std::mem::zeroed();
-        blur.dwFlags = DWM_BB_ENABLE;
-        blur.fEnable = 1;
-        DwmEnableBlurBehindWindow(hwnd, &blur);
+    if !apply(hwnd, ACCENT_ENABLE_ACRYLICBLURBEHIND) {
+        apply(hwnd, ACCENT_ENABLE_BLURBEHIND);
     }
 }
