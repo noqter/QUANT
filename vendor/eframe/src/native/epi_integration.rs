@@ -155,7 +155,7 @@ pub struct EpiIntegration {
     pub frame: epi::Frame,
     last_auto_save: Instant,
     pub beginning: Instant,
-    is_first_frame: bool,
+    pub is_first_frame: bool,
     pub egui_ctx: egui::Context,
     pending_full_output: egui::FullOutput,
 

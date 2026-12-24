@@ -51,6 +51,10 @@ pub enum UserEvent {
         cumulative_pass_nr: u64,
     },
 
+    /// QUANT: look at the state in [`super::tray`].
+    #[cfg(target_os = "linux")]
+    Wake,
+
     /// A request related to [`accesskit`](https://accesskit.dev/).
     #[cfg(feature = "accesskit")]
     AccessKitActionRequest(accesskit_winit::Event),
@@ -83,6 +87,21 @@ pub trait WinitApp {
     fn suspended(&mut self, event_loop: &ActiveEventLoop) -> crate::Result<EventResult>;
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) -> crate::Result<EventResult>;
+
+    /// QUANT: drop the windows, see [`super::tray`].
+    #[cfg(target_os = "linux")]
+    fn hide(&mut self) -> crate::Result {
+        Ok(())
+    }
+
+    /// QUANT: create the root window again after [`Self::hide`].
+    #[cfg(target_os = "linux")]
+    fn show(&mut self, event_loop: &ActiveEventLoop) -> crate::Result<EventResult> {
+        self.resumed(event_loop)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn background(&mut self) {}
 
     fn device_event(
         &mut self,

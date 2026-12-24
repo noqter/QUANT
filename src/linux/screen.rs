@@ -27,6 +27,7 @@ use std::{
 
 const SEGMENT: u32 = 2;
 pub const ACTIONS: [&str; 4] = ["record", "replay", "clip", "screenshot"];
+const OPEN: &str = "open";
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
@@ -594,7 +595,7 @@ fn save_image(img: &image::RgbaImage, folder: &Path) -> Result<PathBuf> {
     Ok(to)
 }
 
-fn notify(title: &str, text: &str) {
+pub fn notify(title: &str, text: &str) {
     if cfg!(test) {
         return;
     }
@@ -630,11 +631,24 @@ fn socket() -> PathBuf {
 }
 /// `QUANT --trigger clip`, for shortcuts set up in the desktop environment.
 pub fn trigger(action: &str) -> Result<()> {
-    if !ACTIONS.contains(&action) {
-        return Err(format!("Actions: {}", ACTIONS.join(", ")));
+    if action != OPEN && !ACTIONS.contains(&action) {
+        return Err(format!("Actions: {}, {OPEN}", ACTIONS.join(", ")));
     }
     let mut s = UnixStream::connect(socket()).map_err(|_| "QUANT is not running")?;
     s.write_all(action.as_bytes()).map_err(err)
+}
+/// Bring the window of a running QUANT up. False if there is none.
+pub fn open_running() -> bool {
+    (|| {
+        let mut s = UnixStream::connect(socket())?;
+        s.set_read_timeout(Some(Duration::from_secs(2)))?;
+        s.write_all(OPEN.as_bytes())?;
+        s.shutdown(std::net::Shutdown::Write)?;
+        let mut answer = String::new();
+        s.take(8).read_to_string(&mut answer)?;
+        std::io::Result::Ok(answer == "ok")
+    })()
+    .unwrap_or(false)
 }
 fn serve(tx: mpsc::Sender<Order>) {
     let path = socket();
@@ -650,7 +664,10 @@ fn serve(tx: mpsc::Sender<Order>) {
             let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
             let mut text = String::new();
             let _ = (&mut s).take(32).read_to_string(&mut text);
-            if let Some(i) = ACTIONS.iter().position(|a| *a == text)
+            if text == OPEN {
+                eframe::tray::open();
+                let _ = s.write_all(b"ok");
+            } else if let Some(i) = ACTIONS.iter().position(|a| *a == text)
                 && tx.send(Order::Do(i)).is_err()
             {
                 break;
@@ -697,13 +714,22 @@ impl Hub {
         }
     }
 
+    /// Sends an action, by its index in `ACTIONS`, to the recorder thread.
+    pub fn orders(&self) -> impl Fn(usize) + Send + 'static {
+        let tx = self.tx.clone();
+        move |i| {
+            let _ = tx.send(Order::Do(i));
+        }
+    }
+
     /// Finish running files before the app exits.
     pub fn quit(&self) {
         let (tx, rx) = mpsc::channel();
+        // First, so that a QUANT started meanwhile does not wait for this one.
+        let _ = fs::remove_file(socket());
         if self.tx.send(Order::Quit(tx)).is_ok() {
             let _ = rx.recv_timeout(Duration::from_secs(25));
         }
-        let _ = fs::remove_file(socket());
     }
 
     /// Hand the current preferences to the recorder thread and shortcuts.

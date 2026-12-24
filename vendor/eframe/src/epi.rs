@@ -178,6 +178,10 @@ pub trait App {
     /// The path can be customized via [`NativeOptions::persistence_path`].
     fn save(&mut self, _storage: &mut dyn Storage) {}
 
+    /// QUANT: called about once a second while the window is hidden in the tray,
+    /// when [`Self::update`] does not run.
+    fn background(&mut self, _ctx: &egui::Context) {}
+
     /// Called once on shutdown, after [`Self::save`].
     ///
     /// If you need to abort an exit check `ctx.input(|i| i.viewport().close_requested())`

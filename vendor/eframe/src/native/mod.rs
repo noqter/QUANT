@@ -14,3 +14,6 @@ mod glow_integration;
 
 #[cfg(feature = "wgpu")]
 mod wgpu_integration;
+
+#[cfg(target_os = "linux")]
+pub mod tray;

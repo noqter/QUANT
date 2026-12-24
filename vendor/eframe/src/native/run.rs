@@ -76,6 +76,9 @@ struct WinitAppWrapper<T: WinitApp> {
     winit_app: T,
     return_result: Result<(), crate::Error>,
     run_and_return: bool,
+    /// QUANT: when to run the app in the background next, while it is hidden.
+    #[cfg(target_os = "linux")]
+    hidden: Option<Instant>,
 }
 
 impl<T: WinitApp> WinitAppWrapper<T> {
@@ -86,6 +89,57 @@ impl<T: WinitApp> WinitAppWrapper<T> {
             winit_app,
             return_result: Ok(()),
             run_and_return,
+            #[cfg(target_os = "linux")]
+            hidden: None,
+        }
+    }
+
+    /// QUANT: apply what [`super::tray`] was asked for.
+    #[cfg(target_os = "linux")]
+    fn tray(&mut self, event_loop: &ActiveEventLoop) {
+        use super::tray;
+
+        if tray::take_quit() {
+            self.handle_event_result(event_loop, Ok(EventResult::Exit));
+            return;
+        }
+        let mut hide = tray::hidden();
+        if tray::take_open() && !hide && self.hidden.is_none() {
+            let window = self
+                .winit_app
+                .window_id_from_viewport_id(egui::ViewportId::ROOT)
+                .and_then(|id| self.winit_app.window(id));
+            if let Some(window) = window.filter(|w| !w.has_focus()) {
+                use winit::platform::wayland::ActiveEventLoopExtWayland as _;
+                // A Wayland client cannot raise its window or move it to the
+                // current workspace, but a new window opens there.
+                if event_loop.is_wayland() {
+                    hide = true;
+                } else {
+                    window.set_minimized(false);
+                    window.focus_window();
+                }
+            }
+        }
+        if hide && self.hidden.is_none() {
+            if let Err(err) = self.winit_app.hide() {
+                self.handle_event_result(event_loop, Err(err));
+                return;
+            }
+            self.windows_next_repaint_times.clear();
+            self.last_paint.clear();
+            self.hidden = Some(Instant::now());
+        }
+        if !tray::hidden() && self.hidden.take().is_some() {
+            let result = self.winit_app.show(event_loop);
+            self.handle_event_result(event_loop, result);
+        }
+        if let Some(due) = &mut self.hidden {
+            if *due <= Instant::now() {
+                self.winit_app.background();
+                *due = Instant::now() + std::time::Duration::from_secs(1);
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(*due));
         }
     }
 
@@ -257,6 +311,11 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
         });
     }
 
+    #[cfg(target_os = "linux")]
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        event_loop_context::with_event_loop_context(event_loop, move || self.tray(event_loop));
+    }
+
     fn device_event(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -275,6 +334,8 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         profiling::function_scope!(match &event {
             UserEvent::RequestRepaint { .. } => "UserEvent::RequestRepaint",
+            #[cfg(target_os = "linux")]
+            UserEvent::Wake => "UserEvent::Wake",
             #[cfg(feature = "accesskit")]
             UserEvent::AccessKitActionRequest(_) => "UserEvent::AccessKitActionRequest",
         });
@@ -306,6 +367,8 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                         Ok(EventResult::Wait) // old request - we've already repainted
                     }
                 }
+                #[cfg(target_os = "linux")]
+                UserEvent::Wake => return, // about_to_wait follows
                 #[cfg(feature = "accesskit")]
                 UserEvent::AccessKitActionRequest(request) => {
                     self.winit_app.on_accesskit_event(request)

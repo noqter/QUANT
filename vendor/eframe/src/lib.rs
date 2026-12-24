@@ -187,6 +187,9 @@ mod native;
 #[cfg(not(target_arch = "wasm32"))]
 pub static SMOOTH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(all(target_os = "linux", any(feature = "glow", feature = "wgpu")))]
+pub use native::tray;
+
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(any(feature = "glow", feature = "wgpu"))]
 #[cfg(feature = "persistence")]

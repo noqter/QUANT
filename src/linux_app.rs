@@ -55,6 +55,8 @@ mod screen;
 mod share;
 #[path = "linux/sorter.rs"]
 mod sorter;
+#[path = "linux/tray.rs"]
+mod tray;
 #[path = "linux/vision.rs"]
 mod vision;
 
@@ -136,6 +138,9 @@ struct Prefs {
     colour: colour::Settings,
     limiter: limiter::Settings,
     screen: screen::Settings,
+    /// Closing the window keeps QUANT in the tray.
+    tray: bool,
+    tray_told: bool,
 }
 
 /// Czech and Slovak systems start in Czech, all others in English.
@@ -162,6 +167,8 @@ impl Default for Prefs {
             colour: colour::Settings::default(),
             limiter: limiter::Settings::default(),
             screen: screen::Settings::default(),
+            tray: true,
+            tray_told: false,
         }
     }
 }
@@ -223,6 +230,13 @@ fn catalog(en: bool) -> Vec<Tool> {
         .unwrap()
         .into_iter()
         .filter(|t| !t.disabled)
+        .map(|mut t| {
+            // Windows only limits downloads.
+            if t.id == "limiter" {
+                t.sub = tr(en, "Rychlost stahování a nahrávání", "Download & upload speed").into();
+            }
+            t
+        })
         .collect()
 }
 
@@ -893,6 +907,7 @@ struct LinuxApp {
     netcheck: quant::netcheck::Test,
     symbols: crate::symbols::Panel,
     hub: screen::Hub,
+    tray: tray::Tray,
     shot: screen::Shot,
 }
 
@@ -908,6 +923,7 @@ impl LinuxApp {
         let (tx, rx) = std::sync::mpsc::channel();
         let deps = engine::dependencies();
         let hub = screen::Hub::new(ctx, &p.screen, &p.folder, p.en);
+        let tray = tray::Tray::new(p.en, &p.folder, hub.orders());
         let mut colour = colour::Panel::default();
         colour.restore(&p.colour);
         Self {
@@ -950,6 +966,7 @@ impl LinuxApp {
             netcheck: Default::default(),
             symbols: Default::default(),
             hub,
+            tray,
             shot: screen::Shot::default(),
         }
     }
@@ -2914,6 +2931,26 @@ impl LinuxApp {
             }
         });
         ui.add_space(12.);
+        ui.label(RichText::new(tr(en, "Ikona v liště", "Tray icon")).strong());
+        ui.checkbox(
+            &mut self.p.tray,
+            tr(
+                en,
+                "Po zavření okna běžet dál v liště",
+                "Keep running in the tray when the window closes",
+            ),
+        );
+        if !self.tray.shown() {
+            ui.colored_label(
+                MUTED,
+                tr(
+                    en,
+                    "Lišta ikony nezobrazuje. Křížek aplikaci ukončí.",
+                    "No panel shows tray icons. Closing the window quits the app.",
+                ),
+            );
+        }
+        ui.add_space(12.);
         ui.label(RichText::new(tr(en, "Výstupní složka", "Output folder")).strong());
         ui.horizontal(|ui| {
             ui.add(
@@ -3316,7 +3353,8 @@ fn studio_ui(ui: &mut Ui, id: &str, f: &mut FormState, en: bool) {
 }
 
 impl LinuxApp {
-    fn paint(&mut self, ctx: &Context) {
+    /// Everything that goes on whether the window is open or not.
+    fn poll(&mut self, ctx: &Context) {
         self.poll_messages();
         self.share.poll(ctx);
         self.connect.poll(ctx, self.p.en);
@@ -3326,6 +3364,39 @@ impl LinuxApp {
         self.disk.poll(self.p.en);
         self.hub
             .sync(ctx, &self.p.screen, &self.p.folder, self.p.en);
+        self.tray.sync(self.p.en, &self.p.folder);
+    }
+
+    /// Tools that stop when their page is not shown.
+    fn idle(&mut self) {
+        self.phone.idle();
+        self.connect.idle();
+        self.narration.idle();
+        self.vision.idle();
+        self.audio.idle();
+    }
+
+    /// Close to the tray like on Windows. Recording, clips, the limiter and
+    /// running jobs continue.
+    fn hide(&mut self) {
+        self.netcheck.stop();
+        self.idle();
+        if !self.p.tray_told {
+            self.p.tray_told = true;
+            screen::notify(
+                "QUANT",
+                tr(
+                    self.p.en,
+                    "QUANT běží dál v liště. Ukončíš ho v nabídce jeho ikony.",
+                    "QUANT keeps running in the tray. Quit it from its icon's menu.",
+                ),
+            );
+        }
+        eframe::tray::hide();
+    }
+
+    fn paint(&mut self, ctx: &Context) {
+        self.poll(ctx);
         if self.busy
             || self.dup.busy
             || self.share.active()
@@ -3356,13 +3427,11 @@ impl LinuxApp {
             .show(ctx, |ui| match self.page {
                 Page::Tools => self.tool_screen(ui),
                 Page::Library => self.library_ui(ui),
-                Page::Settings => self.settings_ui(ui),
+                Page::Settings => {
+                    ScrollArea::vertical().show(ui, |ui| self.settings_ui(ui));
+                }
             });
-        self.phone.idle();
-        self.connect.idle();
-        self.narration.idle();
-        self.vision.idle();
-        self.audio.idle();
+        self.idle();
     }
 
     fn persist(&mut self) {
@@ -3379,6 +3448,15 @@ impl LinuxApp {
 impl eframe::App for LinuxApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.paint(ctx);
+        if ctx.input(|i| i.viewport().close_requested()) && self.p.tray && self.tray.shown() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.hide();
+        }
+        self.persist();
+    }
+
+    fn background(&mut self, ctx: &Context) {
+        self.poll(ctx);
         self.persist();
     }
 
@@ -3400,7 +3478,7 @@ fn print_help() {
            --list-tools           List catalog tools and Linux support status\n\
            --run <tool> <source> [option]\n\
                                   Run a tool without opening the window\n\
-           --trigger <action>     Control the running app: record, replay, clip, screenshot\n\
+           --trigger <action>     Control the running app: record, replay, clip, screenshot, open\n\
            --check-package        Verify catalog and runtime tools, exit 2 when incomplete\n\
            --version              Print the version\n\
            --help                 Show this help\n\
@@ -3605,6 +3683,10 @@ pub fn run() -> eframe::Result {
             _ => {}
         }
     }
+    // It may only be in the tray, and two of them would fight over shortcuts.
+    if screen::open_running() {
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("QUANT")
@@ -3613,6 +3695,9 @@ pub fn run() -> eframe::Result {
             .with_min_inner_size([720., 460.])
             .with_icon(logo()),
         multisampling: 0,
+        // On Wayland a buffer swap waits until the window is on screen, which
+        // would freeze the app, and its tray menu, on another workspace.
+        vsync: std::env::var_os("WAYLAND_DISPLAY").is_none(),
         ..Default::default()
     };
     eframe::run_native(

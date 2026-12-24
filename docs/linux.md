@@ -110,7 +110,7 @@ Check the setup without opening a window:
 | --- | --- |
 | `--list-tools` | List all catalog entries with their Linux support status |
 | `--run <tool> <source> [option]` | Run a tool from the shell and print result paths |
-| `--trigger <action>` | Control the running app: `record`, `replay`, `clip` or `screenshot` |
+| `--trigger <action>` | Control the running app: `record`, `replay`, `clip`, `screenshot` or `open` |
 | `--check-package` | Verify catalogs and runtime tools (exit code 2 when incomplete) |
 | `--version`, `--help` | Version / usage |
 
@@ -211,17 +211,29 @@ them to the freedesktop trash.
 - **Uninstaller** removes desktop apps through pacman, apt, dnf, zypper or
   Flatpak. It shows what the package manager would remove and asks before
   doing it; leftover user files go to the trash.
-- **Limiter** caps the download speed of one app. A helper started through
-  `pkexec` finds the app's local ports and adds an nftables table for them. The
-  table is removed when the limit is switched off or QUANT exits.
+- **Limiter** caps the download speed, the upload speed or both for one app. A
+  helper started through `pkexec` finds the app's local ports and adds nftables
+  tables for them. Uploads are limited on the network interfaces (kernel 5.16 or
+  newer; older systems use the output hook, where calls may see send errors).
+  The tables are removed when the limit is switched off, the app or QUANT exits,
+  or the helper is killed.
+- **Tray icon** uses StatusNotifierItem, which Waybar (module `tray`), KDE Plasma
+  and most panels show; GNOME needs the AppIndicator extension. A click opens the
+  window and the menu has Open, Save clip, Screenshot, Output and Quit. While a
+  panel shows the icon, closing the window leaves QUANT running with its
+  recording, clips and limiter; this can be switched off in Settings. Without
+  such a panel closing the window quits, and if the panel disappears for 10
+  seconds the window comes back. Starting QUANT again also opens the running one.
 
 ## Limits
 
 - Display colour does not work on GNOME and KDE Wayland sessions, which do not
   let apps set a gamma ramp. Digital vibrance is not available.
 - Virtual Display mirrors an existing monitor; it does not add a new one.
-- Limiter covers downloads only.
-- There is no tray icon and no floating translator overlay.
+- Limiter lets about one second of traffic through at full speed after a pause
+  or a change of the limit.
+- The tray menu has no "Switch size", because the Linux window has one layout.
+- There is no floating translator overlay.
 
 ## Linux integration
 
@@ -263,7 +275,7 @@ them to the freedesktop trash.
 | `src/lib.rs` and its modules | Shared engine (`engine.rs`, `extras.rs`, `mega.rs`, `pictures.rs`, `split.rs`, `workshop.rs`, `system.rs`) |
 | `src/system.rs` | Platform modules: Windows Registry/Shell APIs, Linux freedesktop implementations |
 | `build.rs` | C++/WinRT capture and Windows libraries are compiled only on Windows |
-| `Cargo.toml` | Windows-only dependencies moved to `target.'cfg(windows)'`; Linux windowing/portal features enabled; non-Windows `cpal`/`libc` for audio capture and filesystem stats, `zbus` for the desktop screenshot portal; shared `rcgen` for the mobile bridge |
+| `Cargo.toml` | Windows-only dependencies moved to `target.'cfg(windows)'`; Linux windowing/portal features enabled; non-Windows `cpal`/`libc` for audio capture and filesystem stats, `zbus` for the desktop screenshot portal, `ksni` for the tray icon; shared `rcgen` for the mobile bridge |
 
 The Windows application keeps its original module tree, commands and behavior:
 `cargo check --all-targets`, `sestavit.ps1` and the existing Windows tests

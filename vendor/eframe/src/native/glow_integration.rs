@@ -249,6 +249,8 @@ impl<'app> GlowWinitApp<'app> {
 
         {
             let event_loop_proxy = self.repaint_proxy.clone();
+            #[cfg(target_os = "linux")]
+            super::tray::attach(event_loop_proxy.lock().clone());
             integration
                 .egui_ctx
                 .set_request_repaint_callback(move |info| {
@@ -389,12 +391,16 @@ impl WinitApp for GlowWinitApp<'_> {
         if let Some(mut running) = self.running.take() {
             profiling::function_scope!();
 
-            running.integration.save(
-                running.app.as_mut(),
-                Some(&running.glutin.borrow().window(ViewportId::ROOT)),
-            );
+            // QUANT: there is no window, and no current GL context, when the
+            // app quits from the tray while hidden.
+            let window = running.glutin.borrow().window_opt(ViewportId::ROOT);
+            running
+                .integration
+                .save(running.app.as_mut(), window.as_deref());
             running.app.on_exit(Some(running.painter.borrow().gl()));
-            running.painter.borrow_mut().destroy();
+            if window.is_some() {
+                running.painter.borrow_mut().destroy();
+            }
         }
     }
 
@@ -433,6 +439,54 @@ impl WinitApp for GlowWinitApp<'_> {
             running.glutin.borrow_mut().on_suspend()?;
         }
         Ok(EventResult::Save)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn hide(&mut self) -> crate::Result {
+        if let Some(running) = &mut self.running {
+            let mut glutin = running.glutin.borrow_mut();
+            for viewport in glutin.viewports.values_mut() {
+                let Some(window) = &viewport.window else {
+                    continue;
+                };
+                // The next window opens with the same size.
+                let maximized = window.is_maximized();
+                viewport.builder.maximized = Some(maximized);
+                if !maximized {
+                    let scale = window.scale_factor() as f32 * running.integration.egui_ctx.zoom_factor();
+                    let size = window.inner_size();
+                    viewport.builder.inner_size =
+                        Some(egui::vec2(size.width as f32, size.height as f32) / scale);
+                }
+                viewport.info.events.clear();
+            }
+            glutin.on_suspend()?;
+            // The old window still reports that it was destroyed. That must not
+            // count as closing the app.
+            glutin.viewport_from_window.clear();
+            glutin.window_from_viewport.clear();
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn show(&mut self, event_loop: &ActiveEventLoop) -> crate::Result<EventResult> {
+        let Some(running) = &mut self.running else {
+            return Ok(EventResult::Wait);
+        };
+        let mut glutin = running.glutin.borrow_mut();
+        glutin.initialize_window(ViewportId::ROOT, event_loop)?;
+        // Paint before showing it, and do not take the old frame for current.
+        running.integration.is_first_frame = true;
+        running.last_frame.clear();
+        Ok(EventResult::RepaintNow(glutin.window(ViewportId::ROOT).id()))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn background(&mut self) {
+        if let Some(running) = &mut self.running {
+            running.app.background(&running.integration.egui_ctx);
+        }
     }
 
     fn device_event(
