@@ -436,28 +436,47 @@ fn change_profile(active: &Options, current: &Options, next: Profile) -> bool {
 }
 
 // Scoped to the live monitor session. A window source already excludes QUANT.
-struct ExcludedWindow(isize);
+// The affinity comes and goes with the recording. If it stayed on, Windows
+// would also hide QUANT from screenshot tools and screen sharing.
+struct ExcludedWindow {
+    window: isize,
+    hidden: bool,
+}
 impl ExcludedWindow {
-    fn apply(hwnd: isize, cfg: &Options) -> Result<Option<Self>> {
-        if cfg.window != 0 || !cfg.exclude_quant || hwnd == 0 {
-            return Ok(None);
+    fn apply(hwnd: isize, cfg: &Options) -> Option<Self> {
+        (cfg.window == 0 && cfg.exclude_quant && hwnd != 0).then_some(Self {
+            window: hwnd,
+            hidden: false,
+        })
+    }
+    /// `recording`: the frames go into a file that the user keeps.
+    fn follow(&mut self, recording: bool) -> Result<()> {
+        if self.hidden == recording {
+            return Ok(());
         }
+        let value = if recording {
+            WDA_EXCLUDEFROMCAPTURE
+        } else {
+            WDA_NONE
+        };
         unsafe {
-            if SetWindowDisplayAffinity(hwnd as _, WDA_EXCLUDEFROMCAPTURE) == 0 {
+            if SetWindowDisplayAffinity(self.window as _, value) == 0 {
                 return Err("excludeFailed".into());
             }
-            let guard = Self(hwnd);
-            // Wait for composition before acquiring the first desktop frame.
-            if windows_sys::Win32::Graphics::Dwm::DwmFlush() < 0 {
+            self.hidden = recording;
+            // Wait for composition before the first frame of the recording.
+            if recording && windows_sys::Win32::Graphics::Dwm::DwmFlush() < 0 {
                 return Err("excludeFailed".into());
             }
-            Ok(Some(guard))
         }
+        Ok(())
     }
 }
 impl Drop for ExcludedWindow {
     fn drop(&mut self) {
-        unsafe { SetWindowDisplayAffinity(self.0 as _, WDA_NONE) };
+        if self.hidden {
+            unsafe { SetWindowDisplayAffinity(self.window as _, WDA_NONE) };
+        }
     }
 }
 
@@ -724,11 +743,15 @@ fn cycle(
                 s.active_revision = s.revision;
                 (s.hwnd, cfg, s.revision)
             };
-            let excluded = ExcludedWindow::apply(hwnd, &cfg)?;
+            let mut excluded = ExcludedWindow::apply(hwnd, &cfg);
             let mut changing = false;
             let mut current = mode;
             // Equal settings keep the encoder and the clip history running.
             let mut change = || {
+                if let Some(guard) = excluded.as_mut() {
+                    // Other apps may capture the window while QUANT only buffers.
+                    let _ = guard.follow(h.0.lock().unwrap().recording);
+                }
                 let next = desired();
                 let s = h.0.lock().unwrap();
                 changing = s.revision != revision
@@ -737,6 +760,7 @@ fn cycle(
                 changing
             };
             native::run(h, &cfg, test, &mut change)?;
+            drop(change);
             drop(excluded);
             let mut s = h.0.lock().unwrap();
             if !changing || s.stopping {
@@ -1904,17 +1928,24 @@ mod tests {
             };
             let mut cfg = Options::default();
             let fail = || -> Result<()> {
-                let _guard = ExcludedWindow::apply(hwnd as isize, &cfg)?;
+                let mut guard = ExcludedWindow::apply(hwnd as isize, &cfg).unwrap();
+                // Buffering alone leaves the window open to other capture apps.
+                assert_eq!(affinity(), WDA_NONE);
+                guard.follow(true)?;
                 assert_eq!(affinity(), WDA_EXCLUDEFROMCAPTURE);
                 Err("encoder failed".into())
             };
             assert_eq!(fail().unwrap_err(), "encoder failed");
             assert_eq!(affinity(), WDA_NONE);
+            let mut guard = ExcludedWindow::apply(hwnd as isize, &cfg).unwrap();
+            guard.follow(true).unwrap();
+            guard.follow(false).unwrap();
+            assert_eq!(affinity(), WDA_NONE);
             cfg.window = 1;
-            assert!(ExcludedWindow::apply(hwnd as isize, &cfg).unwrap().is_none());
+            assert!(ExcludedWindow::apply(hwnd as isize, &cfg).is_none());
             cfg.window = 0;
             cfg.exclude_quant = false;
-            assert!(ExcludedWindow::apply(hwnd as isize, &cfg).unwrap().is_none());
+            assert!(ExcludedWindow::apply(hwnd as isize, &cfg).is_none());
             DestroyWindow(hwnd);
         }
     }

@@ -1109,16 +1109,16 @@ impl App {
                             ui,
                             &mut c.exclude_quant,
                             t(
-                                "Vynechat QUANT ze záznamů a klipů",
-                                "Exclude QUANT from recordings and clips",
+                                "Vynechat QUANT z nahrávky",
+                                "Exclude QUANT from the recording",
                             ),
                         );
                         if c.exclude_quant {
                             hint(
                                 ui,
                                 t(
-                                    "Hlavní okno může zůstat otevřené. Během snímání ho Windows skryje i v dalších aplikacích pro záznam plochy.",
-                                    "You can keep the main window open. Windows also hides it from other desktop capture apps while capture is active.",
+                                    "Hlavní okno může zůstat otevřené. Windows ho skryje jen v souboru, který právě nahráváš. Snímky obrazovky a sdílení v jiných aplikacích okno uvidí. Klip z bufferu může QUANT obsahovat.",
+                                    "You can keep the main window open. Windows hides it only in the file you are recording now. Screenshot tools and screen sharing in other apps still show the window. A clip from the buffer can include QUANT.",
                                 ),
                             );
                         }
