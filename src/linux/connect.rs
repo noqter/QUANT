@@ -5,7 +5,8 @@
 //! a browser source, phone audio becomes a virtual microphone, touches go to a
 //! virtual mouse, and the PC can send its sound, a monitor or clipboard text.
 use super::{
-    ACCENT, MUTED, RED, audio, clicker, colour, config_dir, input, phone, screen, tr,
+    ACCENT, MUTED, RED, audio, clicker, colour, config_dir, extra_display, grab, input, phone,
+    screen, tr,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use eframe::egui::{
@@ -39,14 +40,17 @@ enum Event {
 #[derive(Default)]
 struct Local {
     screen: Option<colour::Output>,
+    /// Adds a display of this size instead of showing an existing one.
+    extra: Option<[i32; 2]>,
     mic: Option<audio::VirtualMic>,
     player: Option<audio::Player>,
     pad: Option<input::Device>,
 }
 impl Local {
-    fn open(mode: &str, screen: Option<colour::Output>) -> Result<Self> {
+    fn open(mode: &str, screen: Option<colour::Output>, extra: Option<[i32; 2]>) -> Result<Self> {
         let mut local = Self::default();
         match mode {
+            "second" if extra.is_some() => local.extra = extra,
             "second" => local.screen = Some(screen.ok_or("Display")?),
             "touchpad" => local.pad = Some(input::Device::touchpad()?),
             "wifimic" => {
@@ -72,13 +76,48 @@ fn send_sound(live: &AtomicBool, tx: &mpsc::SyncSender<V>) -> Result<()> {
     }
     Ok(())
 }
+/// Pictures from a source that also says when nothing changed.
+fn relay(
+    live: &AtomicBool,
+    tx: &mpsc::SyncSender<V>,
+    mut next: impl FnMut(Duration) -> Result<Option<Vec<u8>>>,
+) -> Result<()> {
+    let mut waiting = None;
+    while live.load(SeqCst) {
+        if let Some(jpeg) = next(Duration::from_millis(100))? {
+            waiting = Some(json!({"frame": B64.encode(jpeg)}));
+        }
+        // The last picture before a quiet time must not get lost.
+        if let Some(Err(mpsc::TrySendError::Full(v))) = waiting.take().map(|v| tx.try_send(v)) {
+            waiting = Some(v);
+        }
+    }
+    Ok(())
+}
 fn send_screen(live: &AtomicBool, tx: &mpsc::SyncSender<V>, out: &colour::Output) -> Result<()> {
-    let mut frames = screen::Frames::open(out)?;
+    let mut frames = match screen::Frames::open(out) {
+        Ok(f) => f,
+        // Without the recorder many compositors can still copy a monitor.
+        Err(e) => {
+            let mut grab = grab::Grabber::open(&out.name).map_err(|_| e)?;
+            return relay(live, tx, |wait| grab.next(wait));
+        }
+    };
     while live.load(SeqCst) {
         let jpeg = frames.next().ok_or("Display capture stopped")?;
         let _ = tx.try_send(json!({"frame": B64.encode(jpeg)}));
     }
     Ok(())
+}
+fn send_extra(live: &AtomicBool, tx: &mpsc::SyncSender<V>, size: [i32; 2], en: bool) -> Result<()> {
+    // Removed when this returns, so soon after the link is dropped.
+    let mut extra = extra_display::Extra::open(size, live, en)?;
+    relay(live, tx, |wait| {
+        extra.next(wait).map_err(|e| {
+            let ended = tr(en, "Nový monitor skončil.", "The new display ended.");
+            format!("{ended} ({e})")
+        })
+    })
 }
 
 struct Link {
@@ -233,10 +272,12 @@ impl Link {
                         let (running, relay, report) =
                             (active.clone(), to_node.clone(), send.clone());
                         let screen = local.screen.take();
+                        let extra = local.extra.take();
                         thread::spawn(move || {
-                            let result = match &screen {
-                                Some(out) => send_screen(&running, &relay, out),
-                                None => send_sound(&running, &relay),
+                            let result = match (&screen, extra) {
+                                (_, Some(size)) => send_extra(&running, &relay, size, en),
+                                (Some(out), _) => send_screen(&running, &relay, out),
+                                _ => send_sound(&running, &relay),
                             };
                             if let Err(e) = result
                                 && running.load(SeqCst)
@@ -368,11 +409,15 @@ pub struct Settings {
     pub bookmark: String,
     pub browser: String,
     pub screen: String,
+    /// Virtual Display adds a display of this size instead of showing `screen`.
+    pub extra: bool,
+    pub extra_size: [i32; 2],
 }
 
 #[derive(Default)]
 pub struct Panel {
     screens: Option<Vec<colour::Output>>,
+    picker: extra_display::Picker,
     devices: Vec<(String, String)>,
     scanned: bool,
     link: Option<Link>,
@@ -399,8 +444,8 @@ fn describe(en: bool, mode: &str) -> &'static str {
         ),
         "second" => tr(
             en,
-            "Zobrazí vybraný monitor v telefonu. Nevytváří nový monitor.",
-            "Shows the chosen monitor on the phone. It does not add a new monitor.",
+            "Zobrazí v telefonu vybraný monitor, nebo nový tam, kde ho plocha umí přidat. Na nový monitor jde přesouvat okna a po ukončení zmizí.",
+            "Shows the chosen monitor on the phone, or a new one where the desktop can add it. You can move windows to the new display, and it is removed when you stop.",
         ),
         "touchpad" => tr(
             en,
@@ -599,6 +644,7 @@ impl Panel {
             if ui.button(t("Obnovit", "Refresh")).clicked() {
                 self.scanned = false;
                 self.screens = None;
+                self.picker.refresh();
                 self.message.clear();
             }
         });
@@ -615,15 +661,7 @@ impl Panel {
             {
                 settings.screen = first.name.clone();
             }
-            ComboBox::from_id_salt("mobile-screen")
-                .width(220.)
-                .selected_text(&settings.screen)
-                .show_ui(ui, |ui| {
-                    for o in list {
-                        let label = format!("{} · {}×{}", o.name, o.width, o.height);
-                        ui.selectable_value(&mut settings.screen, o.name.clone(), label);
-                    }
-                });
+            self.picker.ui(ui, en, list, settings);
         }
         ui.add_space(4.);
         ui.label(describe(en, mode));
@@ -663,19 +701,24 @@ impl Panel {
             settings.browser.clear();
         }
         ui.add_space(6.);
-        if ui.horizontal(|ui| ui
-            .add_enabled(
-                !self.devices.is_empty(),
-                Button::new(
-                    RichText::new(if remember {
-                        t("Spustit párování", "Start pairing")
-                    } else {
-                        t("Vytvořit QR kód", "Create pairing QR")
-                    })
-                    .color(super::BG).family(super::bold_family()),
-                ).fill(super::ACCENT)
-                .min_size(vec2(width, 38.)),
-            )).inner
+        if ui
+            .horizontal(|ui| {
+                ui.add_enabled(
+                    !self.devices.is_empty() && (mode != "second" || self.picker.ready(settings)),
+                    Button::new(
+                        RichText::new(if remember {
+                            t("Spustit párování", "Start pairing")
+                        } else {
+                            t("Vytvořit QR kód", "Create pairing QR")
+                        })
+                        .color(super::BG)
+                        .family(super::bold_family()),
+                    )
+                    .fill(super::ACCENT)
+                    .min_size(vec2(width, 38.)),
+                )
+            })
+            .inner
             .clicked()
         {
             let ip = settings.ip.clone();
@@ -688,7 +731,8 @@ impl Panel {
                     .flatten()
                     .find(|o| o.name == settings.screen)
                     .cloned();
-                let link = Local::open(mode, screen).and_then(|local| {
+                let extra = self.picker.chosen(settings);
+                let link = Local::open(mode, screen, extra).and_then(|local| {
                     Link::start(ui.ctx().clone(), mode, &ip, en, &settings.bookmark, local)
                 });
                 match link {
@@ -787,7 +831,15 @@ mod tests {
             return;
         }
         let ctx = Context::default();
-        let mut link = Link::start(ctx.clone(), "wificam", "127.0.0.1", true, "", Local::default()).unwrap();
+        let mut link = Link::start(
+            ctx.clone(),
+            "wificam",
+            "127.0.0.1",
+            true,
+            "",
+            Local::default(),
+        )
+        .unwrap();
         let start = Instant::now();
         while link.url.is_empty() && start.elapsed() < Duration::from_secs(10) {
             link.poll(&ctx, true).unwrap();
@@ -799,48 +851,59 @@ mod tests {
         assert!(link.qr.is_some());
     }
 
-    /// Plays the phone with curl: pairs, gets approved and moves real data.
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+    /// Plays the phone with curl.
+    fn phone(base: &str, action: &str, body: Option<&[u8]>) -> Vec<u8> {
+        let origin = base.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
+        let mut child = Command::new("curl")
+            .args(["-ksS", "--max-time", "5", "-X", "POST", "-H"])
+            .args([
+                &format!("Origin: {origin}"),
+                "-H",
+                &format!("X-Quant: {ID}"),
+            ])
+            .args(["--data-binary", "@-", &format!("{base}{action}")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut pipe = child.stdin.take().unwrap();
+        pipe.write_all(body.unwrap_or_default()).unwrap();
+        drop(pipe);
+        child.wait_with_output().unwrap().stdout
+    }
+    fn poll(link: &mut Link, ctx: &Context, done: &dyn Fn(&Link) -> bool) {
+        let start = Instant::now();
+        while !done(link) {
+            link.poll(ctx, true).unwrap();
+            assert!(start.elapsed() < Duration::from_secs(60), "{}", link.url);
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    /// Pairs, gets approved and returns the address for the phone.
+    fn pair(link: &mut Link, ctx: &Context) -> String {
+        poll(link, ctx, &|l| !l.url.is_empty());
+        let url = link.url.clone();
+        let code = String::from_utf8(phone(&url, "pair", None)).unwrap();
+        // Nothing is shared before the desktop approves.
+        assert!(phone(&url, "get", None).is_empty());
+        poll(link, ctx, &|l| !l.code.is_empty());
+        assert_eq!(link.code, code);
+        link.tx.send(json!({"allow": code})).unwrap();
+        poll(link, ctx, &|l| l.ready);
+        url
+    }
+
     #[test]
     #[ignore = "Uses the running sound server and captures the first monitor"]
     fn phone_receives_sound_and_screen_and_sends_voice() {
-        const ID: &str = "0123456789abcdef0123456789abcdef";
-        let phone = |base: &str, action: &str, body: Option<&[u8]>| -> Vec<u8> {
-            let origin = base.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
-            let mut child = Command::new("curl")
-                .args(["-ksS", "--max-time", "5", "-X", "POST", "-H"])
-                .args([&format!("Origin: {origin}"), "-H", &format!("X-Quant: {ID}")])
-                .args(["--data-binary", "@-", &format!("{base}{action}")])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let mut pipe = child.stdin.take().unwrap();
-            pipe.write_all(body.unwrap_or_default()).unwrap();
-            drop(pipe);
-            child.wait_with_output().unwrap().stdout
-        };
         let ctx = Context::default();
         for mode in ["speaker", "second", "wifimic"] {
-            let local = Local::open(mode, colour::outputs().first().cloned()).unwrap();
+            let local = Local::open(mode, colour::outputs().first().cloned(), None).unwrap();
             let mic = audio::inputs_of_quant();
             let mut link = Link::start(ctx.clone(), mode, "127.0.0.1", true, "", local).unwrap();
             let start = Instant::now();
-            let mut poll = |link: &mut Link, done: &dyn Fn(&Link) -> bool| {
-                while !done(link) {
-                    link.poll(&ctx, true).unwrap();
-                    assert!(start.elapsed() < Duration::from_secs(25), "{mode}");
-                    thread::sleep(Duration::from_millis(20));
-                }
-            };
-            poll(&mut link, &|l| !l.url.is_empty());
-            let url = link.url.clone();
-            let code = String::from_utf8(phone(&url, "pair", None)).unwrap();
-            // Nothing is shared before the desktop approves.
-            assert!(phone(&url, "get", None).is_empty());
-            poll(&mut link, &|l| !l.code.is_empty());
-            assert_eq!(link.code, code);
-            link.tx.send(json!({"allow": code})).unwrap();
-            poll(&mut link, &|l| l.ready);
+            let url = pair(&mut link, &ctx);
             if mode == "wifimic" {
                 assert_eq!(mic.len(), 1);
                 let (_rec, mut heard) = audio::record(&mic[0], "s16le", 1).unwrap();
@@ -873,5 +936,53 @@ mod tests {
             }
         }
         assert!(audio::inputs_of_quant().is_empty());
+    }
+
+    #[test]
+    #[ignore = "Adds a display in the running Hyprland or sway; needs QUANT_GUARD"]
+    fn phone_receives_the_new_display() {
+        let ctx = Context::default();
+        let names = || colour::outputs().into_iter().map(|o| o.name);
+        let before: Vec<_> = names().collect();
+        let local = Local::open("second", None, Some([1280, 720])).unwrap();
+        let mut link = Link::start(ctx.clone(), "second", "127.0.0.1", true, "", local).unwrap();
+        poll(&mut link, &ctx, &|l| !l.url.is_empty());
+        // Added only once a phone is there to show it.
+        assert_eq!(names().count(), before.len());
+        let url = pair(&mut link, &ctx);
+        let start = Instant::now();
+        let mut painted = None;
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            link.poll(&ctx, true).unwrap();
+            let data = phone(&url, "get", None);
+            thread::sleep(Duration::from_millis(60));
+            let Ok(img) = image::load_from_memory(&data) else {
+                continue;
+            };
+            let img = img.to_rgb8();
+            assert_eq!(img.dimensions(), (1280, 720));
+            if painted.is_none() {
+                let name = names().find(|n| !before.contains(n)).unwrap();
+                println!("first picture of {name} after {:?}", start.elapsed());
+                let mut c = Command::new("swaybg");
+                c.args(["-o", &name, "-c", "#c83264"]).stderr(Stdio::null());
+                painted = Some(audio::Proc(c.spawn().unwrap()));
+            }
+            let p = img.get_pixel(640, 360).0;
+            if p.iter()
+                .zip([200u8, 50, 100])
+                .all(|(a, b)| a.abs_diff(b) < 12)
+            {
+                break;
+            }
+        }
+        drop(link);
+        let start = Instant::now();
+        while names().count() != before.len() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(20));
+        }
+        println!("removed after {:?}", start.elapsed());
     }
 }

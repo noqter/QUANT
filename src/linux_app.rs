@@ -35,10 +35,26 @@ mod audio;
 mod clicker;
 #[path = "linux/colour.rs"]
 mod colour;
+#[path = "linux/colour_gnome.rs"]
+mod colour_gnome;
+#[path = "linux/colour_kde.rs"]
+mod colour_kde;
+#[path = "linux/colour_x11.rs"]
+mod colour_x11;
 #[path = "linux/connect.rs"]
 mod connect;
+#[path = "linux/desktop.rs"]
+mod desktop;
 #[path = "linux/disk.rs"]
 mod disk;
+#[path = "linux/extra_display.rs"]
+mod extra_display;
+#[path = "linux/grab.rs"]
+mod grab;
+#[path = "linux/guard.rs"]
+mod guard;
+#[path = "linux/icc.rs"]
+mod icc;
 #[path = "linux/input.rs"]
 mod input;
 #[path = "linux/limiter.rs"]
@@ -47,6 +63,8 @@ mod limiter;
 mod narration;
 #[path = "linux/phone.rs"]
 mod phone;
+#[path = "linux/ramps.rs"]
+mod ramps;
 #[path = "linux/restore.rs"]
 mod restore;
 #[path = "linux/screen.rs"]
@@ -55,6 +73,8 @@ mod screen;
 mod share;
 #[path = "linux/sorter.rs"]
 mod sorter;
+#[path = "linux/vibrance.rs"]
+mod vibrance;
 #[path = "linux/vision.rs"]
 mod vision;
 
@@ -908,6 +928,7 @@ impl LinuxApp {
         let (tx, rx) = std::sync::mpsc::channel();
         let deps = engine::dependencies();
         let hub = screen::Hub::new(ctx, &p.screen, &p.folder, p.en);
+        guard::recover();
         let mut colour = colour::Panel::default();
         colour.restore(&p.colour);
         Self {
@@ -1667,7 +1688,12 @@ impl LinuxApp {
                     ),
                 );
             }
-            "display" => self.colour.ui(ui, en, &mut self.p.colour),
+            // Taller than a small window.
+            "display" => {
+                ScrollArea::vertical()
+                    .id_salt(&t.id)
+                    .show(ui, |ui| self.colour.ui(ui, en, &mut self.p.colour));
+            }
             "uninstall" => self.apps.ui(ui, en),
             "limiter" => self.limiter.ui(ui, en, &mut self.p.limiter),
             "netcheck" => self.netcheck.ui(ui, en, ACCENT, |ui, label| {
@@ -1675,7 +1701,9 @@ impl LinuxApp {
                 ui.add(Button::new(text).fill(ACCENT)).clicked()
             }),
             "wificam" | "clipboard" | "wifimic" | "touchpad" | "second" | "speaker" => {
-                self.connect.ui(ui, en, &t.kind, &mut self.p.mobile);
+                ScrollArea::vertical().id_salt(&t.id).show(ui, |ui| {
+                    self.connect.ui(ui, en, &t.kind, &mut self.p.mobile);
+                });
             }
             "restore" => self.restore.ui(ui, en, &self.p.folder),
             "narration" => {
@@ -3384,6 +3412,8 @@ impl eframe::App for LinuxApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.hub.quit();
+        extra_display::close();
+        guard::finish();
     }
 }
 
@@ -3589,6 +3619,7 @@ pub fn run() -> eframe::Result {
                 std::process::exit(if check_package() { 0 } else { 2 });
             }
             limiter::ARGUMENT => std::process::exit(limiter::worker(&args[1..])),
+            guard::ARGUMENT => std::process::exit(guard::worker()),
             "--trigger" => {
                 let action = args.get(1).map_or("", String::as_str);
                 std::process::exit(match screen::trigger(action) {

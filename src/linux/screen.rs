@@ -1195,7 +1195,7 @@ impl Frames {
     }
 }
 /// JPEG data escapes 0xFF, so the end marker only appears at the end.
-fn take_jpeg(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
+pub fn take_jpeg(buf: &mut Vec<u8>) -> Option<Vec<u8>> {
     let end = buf.windows(2).position(|w| w == [0xff, 0xd9])? + 2;
     let frame: Vec<u8> = buf.drain(..end).collect();
     let start = frame.windows(2).position(|w| w == [0xff, 0xd8])?;
