@@ -753,6 +753,24 @@ fn cycle(
     })
 }
 
+/// Adds a line to capture.log beside the settings when a running capture was
+/// interrupted, so a stutter can be compared with the times in it.
+fn note(what: &str) {
+    if !cfg!(test) {
+        let _ = note_to(&super::dir().join("capture.log"), what);
+    }
+}
+fn note_to(path: &Path, what: &str) -> io::Result<()> {
+    // Start over instead of growing without end.
+    let fresh = fs::metadata(path).is_ok_and(|m| m.len() > 64 * 1024);
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(!fresh)
+        .truncate(fresh)
+        .open(path)?;
+    writeln!(file, "{}  {what}", stamp())
+}
 fn supervise(h: &Hub, mut attempt: impl FnMut() -> Result<()>) -> Result<()> {
     let mut delay = 200;
     loop {
@@ -762,6 +780,7 @@ fn supervise(h: &Hub, mut attempt: impl FnMut() -> Result<()>) -> Result<()> {
         let Err(error) = attempt() else {
             return Ok(());
         };
+        let fresh;
         {
             let mut s = h.0.lock().unwrap();
             if s.stopping {
@@ -773,6 +792,8 @@ fn supervise(h: &Hub, mut attempt: impl FnMut() -> Result<()>) -> Result<()> {
             if s.cfg.window != 0 || !(lost || unavailable) {
                 return Err(error);
             }
+            // Repeated tries during one interruption are not worth a line each.
+            fresh = !s.recovering || s.frames > 0;
             // The new display may have a different size. The native loop
             // already saved a requested clip and closed the recording.
             s.clip = false;
@@ -786,6 +807,9 @@ fn supervise(h: &Hub, mut attempt: impl FnMut() -> Result<()>) -> Result<()> {
             if let Some((_, ctx)) = &s.updates {
                 ctx.request_repaint();
             }
+        }
+        if fresh {
+            note(&format!("capture restarted: {error}"));
         }
         for _ in 0..delay / 50 {
             thread::sleep(Duration::from_millis(50));
@@ -1693,6 +1717,19 @@ mod tests {
         assert!(supervise(&h, || Err("captureDenied".into())).is_err());
         h.0.lock().unwrap().cfg.window = 1;
         assert!(supervise(&h, || Err("desktopDenied".into())).is_err());
+    }
+    #[test]
+    fn interruption_log_stays_small() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("capture.log");
+        note_to(&path, "first").unwrap();
+        note_to(&path, "second").unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), 2);
+        assert!(text.lines().nth(1).unwrap().ends_with("  second"));
+        fs::write(&path, vec![b'x'; 65 * 1024]).unwrap();
+        note_to(&path, "third").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 1);
     }
     #[test]
     fn display_loss_restarts_and_stop_cancels() {

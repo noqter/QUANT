@@ -113,6 +113,10 @@ impl Encoder {
         match unsafe { vx_frame(self.ptr, flags, ms as i64 * 10_000) } {
             0 => Ok(false),
             1 => Ok(true),
+            2 => {
+                super::note("display reopened");
+                Ok(false)
+            }
             code => Err(failure(code)),
         }
     }
