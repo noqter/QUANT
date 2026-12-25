@@ -35,11 +35,14 @@ fn rgb(c: Color32) -> [u8; 3] {
 
 #[test]
 fn glass_background_keeps_text_readable() {
-    let [_, b, g, r] = glass::TINT.to_be_bytes();
-    let tint = Color32::from_rgba_unmultiplied(r, g, b, (glass::TINT >> 24) as u8);
-    for wall in [[255, 255, 255], [240, 240, 240], [0, 0, 0]] {
-        let under = over(layout::glass_bg(), over(tint, wall));
-        let ratio = contrast(rgb(TEXT), under);
-        assert!(ratio >= 4.5, "main text {wall:?}: {ratio:.2}");
+    for blur in (0..=100).step_by(5) {
+        let t = glass::tint(blur);
+        let [_, b, g, r] = t.to_be_bytes();
+        let tint = Color32::from_rgba_unmultiplied(r, g, b, (t >> 24) as u8);
+        for wall in [[255, 255, 255], [240, 240, 240], [0, 0, 0]] {
+            let under = over(layout::glass_bg(), over(tint, wall));
+            let ratio = contrast(rgb(TEXT), under);
+            assert!(ratio >= 4.5, "main text, blur {blur}, {wall:?}: {ratio:.2}");
+        }
     }
 }

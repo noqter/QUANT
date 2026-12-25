@@ -30,6 +30,18 @@ const ACCENT_ENABLE_BLURBEHIND: i32 = 3;
 const ACCENT_ENABLE_ACRYLICBLURBEHIND: i32 = 4;
 /// Dark tint, then the app draws its own background over it.
 pub const TINT: u32 = 0x400E0B0B;
+/// The tint at the highest blur strength.
+const TINT_DENSE: u32 = 0x9E0E0B0B;
+
+/// The tint for a blur strength, from 0 to 100. Windows keeps the radius of its
+/// blur. A stronger setting makes the tint denser, so the desktop behind the
+/// window looks more smeared and less readable.
+pub fn tint(blur: u8) -> u32 {
+    let from = TINT >> 24;
+    let to = TINT_DENSE >> 24;
+    let a = from + (to - from) * blur.min(100) as u32 / 100;
+    (a << 24) | (TINT & 0x00FF_FFFF)
+}
 
 type SetComposition = unsafe extern "system" fn(HWND, *mut CompositionData) -> i32;
 
@@ -47,14 +59,14 @@ fn set_composition() -> Option<SetComposition> {
     }
 }
 
-fn apply(hwnd: HWND, state: i32) -> bool {
+fn apply(hwnd: HWND, state: i32, color: u32) -> bool {
     let Some(set) = set_composition() else {
         return false;
     };
     let mut policy = AccentPolicy {
         state,
         flags: 2,
-        color: TINT,
+        color,
         animation: if state == ACCENT_DISABLED { 0 } else { 1 },
     };
     let mut data = CompositionData {
@@ -65,17 +77,19 @@ fn apply(hwnd: HWND, state: i32) -> bool {
     unsafe { set(hwnd, &mut data) != 0 }
 }
 
-/// Turns the frosted backdrop on or off. It can run at any time.
-pub fn attach(hwnd: isize, on: bool) {
+/// Turns the frosted backdrop on or off, at a blur strength from 0 to 100.
+/// It can run at any time.
+pub fn attach(hwnd: isize, on: bool, blur: u8) {
     if hwnd == 0 {
         return;
     }
     let hwnd = hwnd as HWND;
     if !on {
-        apply(hwnd, ACCENT_DISABLED);
+        apply(hwnd, ACCENT_DISABLED, TINT);
         return;
     }
-    if !apply(hwnd, ACCENT_ENABLE_ACRYLICBLURBEHIND) {
-        apply(hwnd, ACCENT_ENABLE_BLURBEHIND);
+    let color = tint(blur);
+    if !apply(hwnd, ACCENT_ENABLE_ACRYLICBLURBEHIND, color) {
+        apply(hwnd, ACCENT_ENABLE_BLURBEHIND, color);
     }
 }
