@@ -28,6 +28,9 @@ pub struct Settings {
     pub opacity: u8,
     /// Liquid glass: a frosted backdrop behind a see-through background.
     pub glass: bool,
+    /// Strength of the frosted blur, from 0 to 100. It counts only when
+    /// `glass` is on.
+    pub blur: u8,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -41,6 +44,7 @@ impl Default for Settings {
             corner: 0,
             opacity: 91,
             glass: false,
+            blur: 0,
         }
     }
 }
@@ -54,7 +58,7 @@ pub fn apply(ctx: &Context, s: &Settings, hwnd: isize) {
     // Only a window created as transparent can show the backdrop.
     let on = s.glass && glass::READY.load(SeqCst);
     layout::set_glass(on);
-    glass::attach(hwnd, on);
+    glass::attach(hwnd, on, s.blur);
     let time = if system_motion() {
         layout::MOTION * s.motion.min(300) as f32 / 100.
     } else {
@@ -268,6 +272,16 @@ impl App {
             false,
         ) {
             look.glass = glass;
+        }
+        if look.glass {
+            number(ui, t("Rozmazání skla", "Glass blur"), &mut look.blur, 0, 100);
+            hint(
+                ui,
+                t(
+                    "Větší rozmazání udělá sklo hustší a tmavší. Změna platí hned.",
+                    "More blur makes the glass denser and darker. The change is live.",
+                ),
+            );
         }
         ui.add_space(8.);
         if layout::action_cell(ui, t("Výchozí vzhled", "Reset look"), false) {
