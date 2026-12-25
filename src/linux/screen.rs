@@ -14,10 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
-    os::unix::{
-        net::{UnixListener, UnixStream},
-        process::CommandExt,
-    },
+    os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, mpsc},
@@ -73,6 +70,7 @@ impl Default for Settings {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Backend {
     Gsr,
+    /// FFmpeg, through x11grab or AVFoundation on macOS.
     X11,
 }
 fn on_path(name: &str) -> bool {
@@ -85,7 +83,9 @@ fn wayland() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some()
 }
 fn backend() -> Option<Backend> {
-    if on_path("gpu-screen-recorder") {
+    if cfg!(target_os = "macos") {
+        on_path("ffmpeg").then_some(Backend::X11)
+    } else if on_path("gpu-screen-recorder") {
         Some(Backend::Gsr)
     } else if !wayland() && std::env::var_os("DISPLAY").is_some() && on_path("ffmpeg") {
         Some(Backend::X11)
@@ -169,20 +169,30 @@ fn x11_args(s: &Settings, replay: bool, out: &Path) -> Vec<String> {
         .into();
     let mut add = |list: &[&str]| a.extend(list.iter().map(|s| s.to_string()));
     let fps = s.fps.to_string();
-    add(&["-f", "x11grab", "-framerate", &fps]);
-    add(&["-draw_mouse", if s.cursor { "1" } else { "0" }]);
-    let screen = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
-    add(&["-i", &screen]);
-    let audio: Vec<&str> = [(s.system, "@DEFAULT_MONITOR@"), (s.mic, "@DEFAULT_SOURCE@")]
-        .into_iter()
-        .filter_map(|(on, name)| on.then_some(name))
-        .collect();
-    for name in &audio {
-        add(&["-f", "pulse", "-i", name]);
-    }
-    if audio.len() == 2 {
-        add(&["-filter_complex", "[1:a][2:a]amix=normalize=0[a]"]);
-        add(&["-map", "0:v", "-map", "[a]"]);
+    if cfg!(target_os = "macos") {
+        let input = format!("Capture screen 0:{}", if s.mic { "default" } else { "none" });
+        add(&["-f", "avfoundation", "-pixel_format", "nv12"]);
+        add(&["-framerate", &fps]);
+        add(&["-capture_cursor", if s.cursor { "1" } else { "0" }]);
+        add(&["-i", &input]);
+        // FFmpeg takes the microsecond clock for the frame rate and repeats frames.
+        add(&["-r", &fps]);
+    } else {
+        add(&["-f", "x11grab", "-framerate", &fps]);
+        add(&["-draw_mouse", if s.cursor { "1" } else { "0" }]);
+        let screen = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".into());
+        add(&["-i", &screen]);
+        let audio: Vec<&str> = [(s.system, "@DEFAULT_MONITOR@"), (s.mic, "@DEFAULT_SOURCE@")]
+            .into_iter()
+            .filter_map(|(on, name)| on.then_some(name))
+            .collect();
+        for name in &audio {
+            add(&["-f", "pulse", "-i", name]);
+        }
+        if audio.len() == 2 {
+            add(&["-filter_complex", "[1:a][2:a]amix=normalize=0[a]"]);
+            add(&["-map", "0:v", "-map", "[a]"]);
+        }
     }
     if s.height > 0 {
         add(&["-vf", &format!("scale=-2:'min({},ih)'", s.height)]);
@@ -233,6 +243,33 @@ fn output(folder: &Path, sub: &str, kind: &str, ext: &str) -> Result<PathBuf> {
         .ok_or_else(|| "exists".into())
 }
 
+/// Stops the recorder when QUANT crashes, because macOS has no parent death
+/// signal. The shell waits on a pipe that closes together with the app.
+#[cfg(target_os = "macos")]
+struct Guard(Child);
+#[cfg(target_os = "macos")]
+impl Guard {
+    fn new(pid: u32) -> Result<Self> {
+        const SCRIPT: &str = "read -r _; kill -INT $1; for i in 1 2 3 4 5 6 7 8 9 10; do sleep 1; kill -0 $1 || exit; done; kill -KILL $1";
+        Command::new("/bin/sh")
+            .args(["-c", SCRIPT, "quant-guard", &pid.to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(Self)
+            .map_err(err)
+    }
+}
+#[cfg(target_os = "macos")]
+impl Drop for Guard {
+    fn drop(&mut self) {
+        // Killed before its pipe closes, so it never signals a reused pid.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 struct Job {
     child: Child,
     backend: Backend,
@@ -241,6 +278,8 @@ struct Job {
     log: Arc<Mutex<Vec<String>>>,
     // Segments of the FFmpeg replay.
     dir: Option<tempfile::TempDir>,
+    #[cfg(target_os = "macos")]
+    _guard: Guard,
 }
 impl Job {
     fn signal(&self, signal: i32) {
@@ -342,6 +381,17 @@ impl Engine {
             "Nainstaluj gpu-screen-recorder. Bez něj funguje nahrávání jen v X11 s FFmpeg.",
             "Install gpu-screen-recorder. Without it recording only works on X11 with FFmpeg.",
         ))?;
+        #[cfg(target_os = "macos")]
+        super::vision::screen_access()?;
+        // A second AVFoundation screen capture hangs while the first one runs.
+        if cfg!(target_os = "macos") && (self.record.is_some() || self.replay.is_some()) {
+            return Err(tr(
+                en,
+                "Na macOS nejde nahrávat a mít zapnuté klipy zároveň. Nejdřív vypni to druhé.",
+                "On macOS, recording and clips cannot run together. Turn the other one off first.",
+            )
+            .into());
+        }
         let mut dir = None;
         let out = if !replay {
             output(&folder, "Recordings", "Recording", "mp4")?
@@ -377,13 +427,20 @@ impl Engine {
         // If QUANT crashes the kernel asks the recorder to finish. This thread
         // lives as long as the app, which PR_SET_PDEATHSIG depends on.
         // SAFETY: prctl is async-signal-safe.
+        #[cfg(target_os = "linux")]
         unsafe {
+            use std::os::unix::process::CommandExt;
             cmd.pre_exec(|| {
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGINT);
                 Ok(())
             })
         };
         let mut child = cmd.spawn().map_err(|e| format!("{program}: {e}"))?;
+        #[cfg(target_os = "macos")]
+        let guard = Guard::new(child.id()).inspect_err(|_| {
+            let _ = child.kill();
+            let _ = child.wait();
+        })?;
         let log = Arc::new(Mutex::new(Vec::new()));
         let sink = log.clone();
         let stderr = child.stderr.take().unwrap();
@@ -413,6 +470,8 @@ impl Engine {
             since: Instant::now(),
             log,
             dir,
+            #[cfg(target_os = "macos")]
+            _guard: guard,
         })
     }
 
@@ -594,6 +653,23 @@ fn save_image(img: &image::RgbaImage, folder: &Path) -> Result<PathBuf> {
     Ok(to)
 }
 
+#[cfg(target_os = "macos")]
+fn notify(title: &str, text: &str) {
+    if cfg!(test) {
+        return;
+    }
+    let mut cmd = engine::hidden(Command::new("/usr/bin/osascript"));
+    // Passed as arguments, so the text is never read as a script.
+    cmd.args(["-e", "on run argv"])
+        .args([
+            "-e",
+            "display notification (item 2 of argv) with title (item 1 of argv)",
+        ])
+        .args(["-e", "end run", title, text]);
+    thread::spawn(move || cmd.output());
+}
+
+#[cfg(not(target_os = "macos"))]
 fn notify(title: &str, text: &str) {
     if cfg!(test) {
         return;
@@ -773,6 +849,12 @@ impl Hub {
                 ui.colored_label(RED, tr(en, "Neplatná zkratka", "Invalid shortcut"));
             }
         });
+        if cfg!(target_os = "macos") {
+            if let Some((_, Err(e))) = &self.keys {
+                ui.colored_label(MUTED, e);
+            }
+            return;
+        }
         if let Some((_, Err(_))) = &self.keys {
             ui.colored_label(
                 MUTED,
@@ -925,7 +1007,10 @@ impl Hub {
                     }
                     ui.label(t("Zvuk", "Sound"));
                     ui.horizontal(|ui| {
-                        ui.checkbox(&mut s.system, t("Počítač", "Computer"));
+                        // FFmpeg cannot record the computer's own sound on macOS.
+                        if !cfg!(target_os = "macos") {
+                            ui.checkbox(&mut s.system, t("Počítač", "Computer"));
+                        }
                         ui.checkbox(&mut s.mic, t("Mikrofon", "Microphone"));
                         ui.checkbox(&mut s.cursor, t("Kurzor", "Cursor"));
                     });
@@ -1231,6 +1316,22 @@ mod tests {
         assert!(!x11_args(&s, false, Path::new("/tmp/x.mp4")).contains(&"pulse".into()));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn guard_stops_the_recorder_after_a_crash() {
+        let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let mut guard = Guard::new(child.id()).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        assert!(child.try_wait().unwrap().is_none());
+        // A crash closes the pipe in the same way.
+        drop(guard.0.stdin.take());
+        let start = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn splits_jpeg_stream() {
         let mut b = vec![0, 0xff, 0xd8, 1, 2, 0xff, 0xd9, 0xff, 0xd8, 3];
@@ -1258,7 +1359,7 @@ mod tests {
         }
     }
     fn seconds(p: &Path) -> f64 {
-        let o = Command::new("ffprobe")
+        let o = Command::new(engine::tool("ffprobe"))
             .args([
                 "-v",
                 "error",
@@ -1286,17 +1387,34 @@ mod tests {
             ..Default::default()
         };
         let h = hub(d.path(), &s);
-        h.tx.send(Order::Do(0)).unwrap();
+        // macOS only allows one of them at a time.
+        let together = !cfg!(target_os = "macos");
+        if together {
+            h.tx.send(Order::Do(0)).unwrap();
+        }
         h.tx.send(Order::Do(1)).unwrap();
-        wait(&h, "start", |s| s.recording.is_some() && s.replay.is_some());
+        wait(&h, "start", |s| {
+            s.recording.is_some() == together && s.replay.is_some()
+        });
         thread::sleep(Duration::from_secs(8));
         let s = h.status.lock().unwrap().clone();
-        assert!(s.replay.is_some() && s.recording.is_some(), "{}", s.message);
+        assert!(
+            s.replay.is_some() && s.recording.is_some() == together,
+            "{}",
+            s.message
+        );
         h.tx.send(Order::Do(2)).unwrap();
         let clip = wait(&h, "clip", |s| s.saved.is_some()).saved.unwrap();
         assert!(clip.starts_with(d.path().join("Clips")));
         let len = seconds(&clip);
         assert!((3.0..8.5).contains(&len), "clip {len}");
+        if !together {
+            h.tx.send(Order::Do(1)).unwrap();
+            wait(&h, "clips off", |s| s.replay.is_none());
+            h.tx.send(Order::Do(0)).unwrap();
+            wait(&h, "record start", |s| s.recording.is_some());
+            thread::sleep(Duration::from_secs(8));
+        }
         h.tx.send(Order::Do(0)).unwrap();
         let done = wait(&h, "record", |s| {
             s.saved.as_ref().is_some_and(|p| *p != clip)

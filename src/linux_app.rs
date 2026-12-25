@@ -39,7 +39,8 @@ mod colour;
 mod connect;
 #[path = "linux/disk.rs"]
 mod disk;
-#[path = "linux/input.rs"]
+#[cfg_attr(target_os = "macos", path = "macos/input.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "linux/input.rs")]
 mod input;
 #[path = "linux/limiter.rs"]
 mod limiter;
@@ -58,6 +59,11 @@ mod sorter;
 #[path = "linux/vision.rs"]
 mod vision;
 
+const OS: &str = if cfg!(target_os = "macos") {
+    "macOS"
+} else {
+    "Linux"
+};
 const BG: Color32 = Color32::from_rgb(11, 11, 14);
 const PANEL: Color32 = Color32::from_rgb(19, 19, 22);
 const FIELD: Color32 = Color32::from_rgb(25, 25, 29);
@@ -72,6 +78,10 @@ fn tr(en: bool, cs: &'static str, en_s: &'static str) -> &'static str {
 }
 
 fn config_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join("Library/Application Support/QUANT");
+    }
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
@@ -80,6 +90,10 @@ fn config_dir() -> PathBuf {
 }
 
 fn cache_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join("Library/Caches/QUANT");
+    }
     std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
@@ -234,6 +248,12 @@ fn fonts(ctx: &Context) {
     let mut fonts = egui::FontDefinitions::default();
     let mut names = fonts.families[&egui::FontFamily::Proportional].clone();
     names.push("Hack".into());
+    // Helvetica and egui's fonts have no check mark.
+    #[cfg(target_os = "macos")]
+    if let Some(data) = font_file("/System/Library/Fonts/Menlo.ttc", 0) {
+        fonts.font_data.insert("symbols".into(), data.into());
+        names.push("symbols".into());
+    }
     for (family, name, style) in [
         (egui::FontFamily::Proportional, "regular", "regular"),
         (egui::FontFamily::Name("bold".into()), "bold", "semibold"),
@@ -248,6 +268,24 @@ fn fonts(ctx: &Context) {
     ctx.set_fonts(fonts);
 }
 
+#[cfg(target_os = "macos")]
+fn system_font(style: &str) -> Option<egui::FontData> {
+    font_file(
+        "/System/Library/Fonts/Helvetica.ttc",
+        u32::from(style == "semibold"),
+    )
+}
+#[cfg(target_os = "macos")]
+fn font_file(path: &str, index: u32) -> Option<egui::FontData> {
+    let bytes = fs::read(path).ok()?;
+    // egui panics on fonts it cannot parse.
+    ab_glyph::FontRef::try_from_slice_and_index(&bytes, index).ok()?;
+    let mut data = egui::FontData::from_owned(bytes);
+    data.index = index;
+    Some(data)
+}
+
+#[cfg(not(target_os = "macos"))]
 fn system_font(style: &str) -> Option<egui::FontData> {
     let out = engine::hidden(Command::new("fc-match"))
         .args(["-f", "%{index}\n%{file}"])
@@ -266,7 +304,13 @@ fn system_font(style: &str) -> Option<egui::FontData> {
     Some(data)
 }
 
+/// These still depend on Linux programs or devices.
+const NOT_ON_MACOS: [&str; 4] = ["limiter", "restore", "cover", "second"];
+
 fn supported(t: &Tool) -> bool {
+    if cfg!(target_os = "macos") && NOT_ON_MACOS.contains(&t.kind.as_str()) {
+        return false;
+    }
     matches!(
         t.kind.as_str(),
         "file" | "url" | "quick" | "studio" | "finder" | "text" | "duplicate" | "phone" | "share"
@@ -1593,8 +1637,16 @@ impl LinuxApp {
             ui.add_space(10.);
             ui.colored_label(RED, tr(
                     en,
-                    "Tento nástroj zatím není v linuxové verzi dostupný.",
-                    "This tool is not available in the Linux build yet.",
+                    if cfg!(target_os = "macos") {
+                        "Tento nástroj zatím není na macOS dostupný."
+                    } else {
+                        "Tento nástroj zatím není v linuxové verzi dostupný."
+                    },
+                    if cfg!(target_os = "macos") {
+                        "This tool is not available on macOS yet."
+                    } else {
+                        "This tool is not available in the Linux build yet."
+                    },
                 ));
             return;
         }
@@ -3010,7 +3062,7 @@ impl LinuxApp {
         ui.label(RichText::new(tr(en, "O aplikaci", "About")).strong());
         ui.label(
             RichText::new(format!(
-                "QUANT {} · Linux build\n{}",
+                "QUANT {} · {OS} build\n{}",
                 env!("CARGO_PKG_VERSION"),
                 tr(
                     en,
@@ -3392,12 +3444,12 @@ impl eframe::App for LinuxApp {
 
 fn print_help() {
     println!(
-        "QUANT {} (Linux)\n\
+        "QUANT {} ({OS})\n\
          \n\
          Usage: QUANT [options]\n\
          \n\
          Options:\n\
-           --list-tools           List catalog tools and Linux support status\n\
+           --list-tools           List catalog tools and their support status\n\
            --run <tool> <source> [option]\n\
                                   Run a tool without opening the window\n\
            --trigger <action>     Control the running app: record, replay, clip, screenshot\n\
@@ -3416,12 +3468,17 @@ fn list_tools() {
         println!(
             "{:16} {:5} {}",
             t.id,
-            if supported(t) { "linux" } else { "win" },
+            match (supported(t), cfg!(target_os = "macos")) {
+                (true, true) => "macos",
+                (true, false) => "linux",
+                (false, true) => "-",
+                (false, false) => "win",
+            },
             t.title
         );
     }
     println!(
-        "\n{} tools, {} available on Linux",
+        "\n{} tools, {} available on {OS}",
         items.len(),
         items.iter().filter(|t| supported(t)).count()
     );
@@ -3504,7 +3561,7 @@ fn run_cli(args: &[String]) -> i32 {
         return 2;
     };
     if !supported(t) {
-        eprintln!("Tool {id} is not available in the Linux build");
+        eprintln!("Tool {id} is not available in the {OS} build");
         return 2;
     }
     let option = args
@@ -3569,7 +3626,25 @@ fn run_cli(args: &[String]) -> i32 {
     }
 }
 
+/// Apps opened from Finder only see the system PATH, not Homebrew.
+#[cfg(target_os = "macos")]
+fn homebrew_path() {
+    let old = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&old).collect();
+    for dir in ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    if let Ok(path) = std::env::join_paths(dirs) {
+        // SAFETY: runs first in main, before any other thread exists.
+        unsafe { std::env::set_var("PATH", path) };
+    }
+}
+
 pub fn run() -> eframe::Result {
+    #[cfg(target_os = "macos")]
+    homebrew_path();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(first) = args.first() {
         match first.as_str() {
@@ -3866,6 +3941,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn every_catalog_tool_is_available() {
         let en = catalog(true);
         let missing: Vec<_> = en.iter().filter(|t| !supported(t)).map(|t| &t.id).collect();
