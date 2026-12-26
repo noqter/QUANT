@@ -1,6 +1,6 @@
 use super::*;
 use quant::mac::{self, Permission};
-use layout::{BG, MUTED, PANEL, TEXT, green, tr};
+use layout::{BG, FIELD, LINE, MUTED, PANEL, TEXT, green, tr};
 
 const WORDS: [&str; 10] = [
     "Vítej",
@@ -46,8 +46,6 @@ fn greeting_repaint(ctx: &Context, age: f64) {
 /// The window while the guide is open.
 pub const SIZE: Vec2 = vec2(720., 596.);
 const LAST: usize = 4;
-/// Outlines over the scenery.
-const EDGE: Color32 = Color32::from_rgb(50, 58, 58);
 /// The pane in System Settings, the name and what it is for.
 const ACCESS: [(Permission, &str, [&str; 4]); 5] = [
     (
@@ -138,74 +136,45 @@ fn noise(x: f32, seed: f32) -> f32 {
     let t = x - x.floor();
     at(x.floor()) + (at(x.floor() + 1.) - at(x.floor())) * t * t * (3. - 2. * t)
 }
-/// Night over the mountains at the first step. The light of the accent colour rises with `up`.
+/// The QUANT mark behind the page. It makes a quarter turn with each step, its light rises with `up`.
 fn scenery(p: &Painter, r: Rect, up: f32) {
-    use eframe::egui::{Mesh, Shape};
-    let night = Color32::from_rgb(6, 8, 12);
-    let glow = |t: f32| night.lerp_to_gamma(green(), t);
-    let (top, low) = (glow(0.02 + 0.08 * up), glow(0.14 + 0.42 * up));
-    let at = |x: f32, y: f32| r.min + vec2(x * r.width(), y * r.height());
-    let mut mesh = Mesh::default();
-    let band = |mesh: &mut Mesh, from: f32, to: f32, a: Color32, b: Color32| {
-        let i = mesh.vertices.len() as u32;
-        for (x, y, c) in [(0., from, a), (1., from, a), (0., to, b), (1., to, b)] {
-            mesh.colored_vertex(at(x, y), c);
-        }
-        mesh.add_triangle(i, i + 1, i + 2);
-        mesh.add_triangle(i + 1, i + 2, i + 3);
-    };
-    let middle = top.lerp_to_gamma(low, 0.4);
-    band(&mut mesh, 0., 0.45, top, middle);
-    band(&mut mesh, 0.45, 0.8, middle, low);
-    band(&mut mesh, 0.8, 1., low, low);
-    p.add(Shape::mesh(mesh));
-    for i in 0..110 {
-        let (x, y, light) = (noise(i as f32, 3.), noise(i as f32, 7.) * 0.6, noise(i as f32, 11.));
-        let shown = (1. - up * 0.85) * (0.12 + 0.6 * light) * (1. - y);
-        p.circle_filled(at(x, y), if light > 0.9 { 1.3 } else { 0.7 }, Color32::WHITE.gamma_multiply(shown));
-    }
-    // The light behind the peaks.
-    let mut sun = Mesh::default();
-    let center = at(0.74, 0.62 - 0.14 * up);
-    let radius = r.width() * (0.34 + 0.2 * up);
-    sun.colored_vertex(center, green().lerp_to_gamma(Color32::WHITE, 0.35).gamma_multiply(0.16 + 0.34 * up));
+    use eframe::egui::{Mesh, Shape, emath::Rot2};
+    let center = r.min + r.size() * vec2(0.8, 0.44);
+    let mut glow = Mesh::default();
+    glow.colored_vertex(center, green().gamma_multiply(0.05 + 0.09 * up));
     for i in 0..=48 {
         let (y, x) = (i as f32 / 48. * std::f32::consts::TAU).sin_cos();
-        sun.colored_vertex(center + vec2(x, y) * radius, Color32::TRANSPARENT);
+        glow.colored_vertex(center + vec2(x, y) * r.width() * 0.8, Color32::TRANSPARENT);
         if i > 0 {
-            sun.add_triangle(0, i, i + 1);
+            glow.add_triangle(0, i, i + 1);
         }
     }
-    p.add(Shape::mesh(sun));
-    const COLUMNS: usize = 120;
-    for row in 0..5 {
-        let depth = row as f32 / 4.;
-        let (base, tall, rate) = (0.56 + 0.1 * row as f32 + up * 0.05 * depth, 0.2 - 0.02 * row as f32, 7. - row as f32);
-        let color = low.lerp_to_gamma(night, 0.3 + 0.66 * depth);
-        let mist = color.lerp_to_gamma(low, 0.35 * (1. - depth));
-        let mut mesh = Mesh::default();
-        let mut edge = vec![];
-        for i in 0..=COLUMNS {
-            let x = i as f32 / COLUMNS as f32;
-            let seed = row as f32 * 5. + 2.;
-            let high = 0.62 * noise(x * rate, seed) + 0.27 * noise(x * rate * 2.7, seed + 1.) + 0.11 * noise(x * rate * 7., seed + 2.);
-            edge.push(at(x, base - (high - 0.5) * tall));
-            mesh.colored_vertex(edge[i], color);
-            mesh.colored_vertex(at(x, 1.), mist);
-            if i > 0 {
-                let n = i as u32 * 2;
-                mesh.add_triangle(n - 2, n - 1, n);
-                mesh.add_triangle(n - 1, n, n + 1);
-            }
+    p.add(Shape::mesh(glow));
+    let color = BG.lerp_to_gamma(green(), 0.11 + 0.09 * up);
+    let part = |quarter: usize, points: [(f32, f32); 4]| {
+        let turn = Rot2::from_angle((up * LAST as f32 + quarter as f32) * std::f32::consts::FRAC_PI_2);
+        let points = points.map(|(x, y)| center + turn * vec2(x, y) * r.height() * 0.6);
+        p.add(Shape::convex_polygon(points.into(), color, Stroke::NONE));
+    };
+    for quarter in 0..4 {
+        part(quarter, [(-0.11, -0.86), (0.11, -0.86), (0.11, 0.), (-0.11, 0.)]);
+        for side in [-1., 1.] {
+            part(quarter, [(0., -1.), (0.41 * side, -0.59), (0.26 * side, -0.43), (0., -0.69)]);
         }
-        p.add(Shape::mesh(mesh));
-        p.add(Shape::line(edge, Stroke::new(1.0_f32, color.lerp_to_gamma(low.lerp_to_gamma(Color32::WHITE, 0.3), 0.4 - 0.3 * depth))));
     }
-    // Words stay readable on every step.
-    let mut shade = Mesh::default();
-    band(&mut shade, 0.42, 0.86, Color32::TRANSPARENT, night.gamma_multiply(0.82));
-    band(&mut shade, 0.86, 1., night.gamma_multiply(0.82), night.gamma_multiply(0.82));
-    p.add(Shape::mesh(shade));
+}
+/// The steps as the sound of a clip. The playhead is where the guide is.
+fn timeline(p: &Painter, area: Rect, up: f32) {
+    const BARS: usize = 64;
+    for i in 0..=BARS {
+        let part = i as f32 / BARS as f32;
+        let high = area.height() * (0.16 + 0.84 * noise(i as f32 * 0.7, 5.) * noise(i as f32 * 0.23, 9.).sqrt());
+        let bar = Rect::from_center_size(pos2(area.left() + part * area.width(), area.center().y), vec2(2.5, high));
+        p.rect_filled(bar, 1, if part <= up + 0.001 { green() } else { TEXT.gamma_multiply(0.24) });
+    }
+    let head = area.left_top() + vec2(up * area.width(), 0.);
+    p.rect_filled(Rect::from_center_size(head + vec2(0., area.height() / 2.), vec2(2., area.height() + 6.)), 1, TEXT);
+    p.circle_filled(head - vec2(0., 3.), 3.5, TEXT);
 }
 /// The sign and the name printed on a key.
 fn cap(name: &str) -> (&'static str, String) {
@@ -239,14 +208,12 @@ fn keycaps(ui: &mut Ui, p: &Painter, area: Rect, keys: &str, k: f32, live: bool)
         let on = live && capture::held(name) || hit.is_pointer_button_down_on();
         all &= on;
         let down = controls::hover(ui.ctx(), ui.id().with(("cap-down", i)), on);
-        let radius = 22. * k;
-        let light = Color32::from_rgb(238, 243, 242);
-        p.rect_filled(face.translate(vec2(0., 14. * k)), radius, light.lerp_to_gamma(BG, 0.42).lerp_to_gamma(green(), 0.25 + 0.5 * down));
-        let face = face.translate(vec2(0., 11. * k * down));
-        p.rect_filled(face, radius, light.lerp_to_gamma(green(), 0.35 * down));
+        let face = face.translate(vec2(0., 5. * k * down));
+        let ink = TEXT.lerp_to_gamma(BG, down);
+        p.rect(face, 14. * k, FIELD.lerp_to_gamma(green(), down), Stroke::new(1.0_f32, LINE.lerp_to_gamma(green(), down)), StrokeKind::Inside);
         let (sign, word) = cap(name);
-        p.text(face.left_top() + vec2(20., 16.) * k, Align2::LEFT_TOP, sign, controls::font(26. * k, true), BG);
-        p.text(face.left_bottom() + vec2(20., -16.) * k, Align2::LEFT_BOTTOM, word, controls::font(17. * k, true), BG);
+        p.text(face.left_top() + vec2(20., 16.) * k, Align2::LEFT_TOP, sign, controls::font(26. * k, true), ink);
+        p.text(face.left_bottom() + vec2(20., -16.) * k, Align2::LEFT_BOTTOM, word, controls::font(17. * k, true), ink);
         if hit.clicked() {
             return true;
         }
@@ -330,21 +297,14 @@ impl App {
             let k = (full.width() / SIZE.x).min(full.height() / SIZE.y).min(1.);
             let origin = full.center() - SIZE * k / 2.;
             let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(origin + vec2(x, y) * k, vec2(w, h) * k);
-            let up = controls::travel(ctx, ui.id().with("climb"), 7., step as f32 / LAST as f32);
+            let up = controls::travel(ctx, ui.id().with("progress"), 7., step as f32 / LAST as f32);
             let back = ui.painter().clone();
             scenery(&back, full, up);
-            back.rect_stroke(full, 10, Stroke::new(1.0_f32, EDGE), StrokeKind::Inside);
+            back.rect_stroke(full, 10, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
             if ui.interact(full.with_max_y(at(0., 48., 0., 0.).top()), ui.id().with("drag-guide"), Sense::drag()).drag_started() {
                 quant::mac::window_drag()
             }
-            // The altimeter: four marks for each step.
-            for i in 0..=LAST * 4 {
-                let part = i as f32 / (LAST * 4) as f32;
-                let tick = at(20., 112. + 368. * (1. - part), if i % 4 == 0 { 13. } else { 7. }, 1.5);
-                let light = if part <= up + 0.001 { 1. } else if i % 4 == 0 { 0.5 } else { 0.25 };
-                back.rect_filled(tick, 0, TEXT.gamma_multiply(light));
-            }
-            back.rect_filled(at(20., 111. + 368. * (1. - up), 22., 3.), 1, green());
+            timeline(&back, at(72., 13., 400., 20.), up);
             // Each step rises a little and fades in. The buttons stay still.
             let shown = controls::arrive(ctx, ui.id().with("step"), step as u64, 3.);
             let mut p = back.clone();
@@ -395,7 +355,7 @@ impl App {
                         next = t("Zapnout další", "Turn on the next one");
                         skip = Some(t("Teď ne", "Not now"));
                     }
-                    p.rect(card, 22. * k, PANEL.gamma_multiply(0.88), Stroke::new(1.0_f32, EDGE), StrokeKind::Inside);
+                    p.rect(card, 22. * k, PANEL.gamma_multiply(0.88), Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
                     let h = (card.height() - 12. * k) / ACCESS.len() as f32;
                     for (i, (what, pane, words)) in ACCESS.iter().enumerate() {
                         let row = Rect::from_min_size(card.min + vec2(24. * k, 6. * k + h * i as f32), vec2(card.width() - 48. * k, h));
@@ -411,7 +371,7 @@ impl App {
                         p.text(pos2(x, row.center().y - 1.), Align2::LEFT_BOTTOM, t(words[0], words[1]), controls::font(15. * k, true), TEXT);
                         p.text(pos2(x, row.center().y + 2.), Align2::LEFT_TOP, t(words[2], words[3]), controls::font(13. * k, false), MUTED);
                         if i > 0 {
-                            p.hline(x..=row.right(), row.top(), Stroke::new(1.0_f32, EDGE));
+                            p.hline(x..=row.right(), row.top(), Stroke::new(1.0_f32, LINE));
                         }
                         let side = Rect::from_center_size(row.right_center() - vec2(48. * k, 0.), vec2(96., 34.) * k);
                         if on {
@@ -510,7 +470,7 @@ impl App {
                 let r = ui.interact(round, ui.id().with("back"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                 r.widget_info(|| eframe::egui::WidgetInfo::labeled(eframe::egui::WidgetType::Button, true, t("Zpět", "Back")));
                 let over = controls::hover(ctx, r.id.with("over"), r.hovered() || r.has_focus());
-                back.circle_filled(round.center(), 19. * k, EDGE.lerp_to_gamma(MUTED, 0.3 * over));
+                back.circle_filled(round.center(), 19. * k, LINE.lerp_to_gamma(MUTED, 0.3 * over));
                 self.icon(&back, "back", round.center(), 18. * k, TEXT);
                 if r.clicked() {
                     self.guide.step -= 1;
