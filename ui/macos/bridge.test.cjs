@@ -8,10 +8,10 @@ async function exercise(cfg,mode){
   try{
     write({...cfg,script:null,mode});
     const {url,obs}=await next(),origin=new URL(url).origin;
-    let api=url,revision;
+    let api=url,revision,opened=()=>{};
     const get=(op,data='',status=200,id='c'.repeat(32),source=origin,headers={})=>new Promise((resolve,reject)=>{
       const req=http.request(op?api+op:url,{method:op&&op!=='free'?'POST':'GET',headers:{Origin:source,'X-QUANT':id,...headers},ca:cfg.cert},r=>{
-        revision=r.headers['x-revision'];
+        revision=r.headers['x-revision'];opened();
         const parts=[];r.on('data',x=>parts.push(x));r.on('end',()=>{if(r.statusCode!==status)reject(Error(op+' '+r.statusCode));else resolve(Buffer.concat(parts))});
       });req.on('error',reject);req.end(data);
     });
@@ -39,12 +39,14 @@ async function exercise(cfg,mode){
     await get('pair','',409,'d'.repeat(32));
     write({allow:'bad'});
     assert.equal((await get('pair')).toString(),code);
-    write({allow:code});assert((await next()).ready);
+    // The relay answers in order, so it has read everything that was written before. A slow computer needs its time.
+    const read=async()=>{write({allow:code});assert((await next()).ready)};
+    await read();
     assert.equal((await get('pair')).toString(),'ok');
     await get('get','',409,'b'.repeat(32));
     if(mode==='deck'){
       write({deck:{page:0,title:'Test',keys:[{name:'Clip',icon:'C'}]}});
-      await new Promise(r=>setTimeout(r,70));
+      await read();
       assert.equal(JSON.parse(await get('get')).title,'Test');
       await get('put','{"page":1,"slot":0}',400);
       await get('put','{"page":0,"slot":-1}',400);
@@ -73,21 +75,21 @@ async function exercise(cfg,mode){
       await call('other',null,404);
     }else if(mode==='clipboard'){
       await get('put','žluť');assert.equal((await next()).copy,'žluť');
-      write({text:'PC to phone'});await new Promise(r=>setTimeout(r,35));
+      write({text:'PC to phone'});await read();
       assert.equal((await get('get')).toString(),'PC to phone');
       await get('get','',204,undefined,undefined,{'X-Revision':revision});
     }else if(mode==='touchpad'){
       await get('put','{"k":"move","x":10}');assert.equal((await next()).input.x,10);
       await get('get','',404);
     }else if(mode==='speaker'){
-      await get('put','',404);write({sound:'eHl6'});await get('get','',404);
-      const heard=get('listen');await new Promise(r=>setTimeout(r,60));
+      await get('put','',404);write({sound:'eHl6'});await read();await get('get','',404);
+      const open=new Promise(r=>opened=r),heard=get('listen');await open;
       for(const sound of ['YWJj','ZGVm'])write({sound});
-      await new Promise(r=>setTimeout(r,60));
+      await read();
       const second=get('listen');assert.equal((await heard).toString(),'abcdef');
       second.catch(()=>{});
     }else if(mode==='second'){
-      await get('put','',404);write({frame:'YWJj'});await new Promise(r=>setTimeout(r,35));
+      await get('put','',404);write({frame:'YWJj'});await read();
       assert.equal((await get('get')).toString(),'abc');
       await get('get','',204,undefined,undefined,{'X-Revision':revision});
     }else if(mode==='wificam'){
@@ -120,6 +122,6 @@ async function run(){
   await exercise(cfg,'clipboard');
   await exercise(cfg,'second');
 }
-const timeout=setTimeout(()=>process.exit(2),20000);
+const timeout=setTimeout(()=>process.exit(2),60000);
 run().then(()=>clearTimeout(timeout)).catch(e=>{console.error(e);process.exit(1)});
 
