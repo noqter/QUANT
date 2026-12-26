@@ -285,6 +285,8 @@ struct Prefs {
     tour: usize,
     greeting: bool,
     check_updates: bool,
+    /// Closing the window only hides it, so clips and shortcuts go on.
+    background: bool,
     /// QUANT Microphone was used, so it is there from the start.
     microphone: bool,
     show_record: bool,
@@ -322,6 +324,7 @@ impl Default for Prefs {
             compact: true,
             free_size: true,
             check_updates: true,
+            background: true,
             microphone: false,
             pinned: false,
             toured: true,
@@ -763,7 +766,7 @@ impl eframe::App for App {
             self.mixer.stop_listening();
             self.close_preview();
             self.cancel_bind();
-            if self.tray.is_some() && !self.a.quit.load(SeqCst) {
+            if self.p.background && self.tray.is_some() && !self.a.quit.load(SeqCst) {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.a.visible(false)
             } else {

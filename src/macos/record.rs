@@ -1779,6 +1779,16 @@ impl App {
         );
         setting(
             ui,
+            &mut self.p.background,
+            t("Po zavření běžet dál", "Keep running when closed"),
+            t(
+                "Křížek jen schová okno do lišty. Klipy a zkratky fungují dál.",
+                "Closing only hides the window. Clips and shortcuts stay on.",
+            ),
+            true,
+        );
+        setting(
+            ui,
             &mut self.p.reveal_result,
             t("Po dokončení ukázat soubor", "Show file when finished"),
             t(

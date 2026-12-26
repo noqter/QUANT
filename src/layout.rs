@@ -1045,7 +1045,10 @@ impl App {
                         self.vision.pause();
                         self.mixer.stop_listening();
                         self.phone.stop();
-                        if self.tray.is_some() {
+                        let stay = self.tray.is_some();
+                        #[cfg(target_os = "macos")]
+                        let stay = stay && self.p.background;
+                        if stay {
                             self.preview = None;
                             self.cancel_bind();
                             self.a.visible(false)
