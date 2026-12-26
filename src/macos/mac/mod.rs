@@ -8,6 +8,7 @@ use std::{
 };
 
 pub mod audio;
+pub mod bar;
 pub mod microphone;
 pub mod capture;
 pub mod player;

@@ -69,7 +69,7 @@ fn main() {
 #[cfg(target_os = "macos")]
 fn macos() {
     let mut build = cc::Build::new();
-    for name in ["system", "desktop", "input", "overlay", "capture", "audio", "player", "tools"] {
+    for name in ["system", "desktop", "input", "overlay", "capture", "audio", "player", "tools", "bar"] {
         build.file(format!("src/macos/native/{name}.mm"));
     }
     build

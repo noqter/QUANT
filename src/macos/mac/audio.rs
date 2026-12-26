@@ -22,6 +22,7 @@ struct RawDevice {
     output: bool,
     standard_in: bool,
     standard_out: bool,
+    standard_alert: bool,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -39,12 +40,13 @@ unsafe extern "C" {
     fn qm_set_mute(uid: *const c_char, input: bool, on: bool) -> bool;
     fn qm_db_range(uid: *const c_char, input: bool, min: *mut f32, max: *mut f32, db: *mut f32) -> bool;
     fn qm_set_db(uid: *const c_char, input: bool, db: f32) -> bool;
-    fn qm_set_standard(uid: *const c_char, input: bool) -> bool;
+    fn qm_set_standard(uid: *const c_char, kind: c_int) -> bool;
     fn qm_capture_allowed(ask: bool) -> c_int;
     fn qm_audio_processes(uid: *const c_char, out: *mut RawProcess, cap: c_int) -> c_int;
     fn qm_stream_open(uid: *const c_char, input: bool, error: *mut *mut c_char) -> *mut c_void;
     fn qm_tap_open(
         uid: *const c_char,
+        to: *const c_char,
         list: *const u32,
         n: c_int,
         mode: c_int,
@@ -76,6 +78,8 @@ pub struct Device {
     pub output: bool,
     pub default_input: bool,
     pub default_output: bool,
+    /// Plays the alert sounds of macOS.
+    pub default_alert: bool,
 }
 /// Every device except the ones QUANT makes for itself.
 pub fn devices() -> Vec<Device> {
@@ -93,6 +97,7 @@ pub fn devices() -> Vec<Device> {
             output: d.output,
             default_input: d.standard_in,
             default_output: d.standard_out,
+            default_alert: d.standard_alert,
         })
         .collect()
 }
@@ -133,8 +138,15 @@ pub fn db_range(uid: &str, input: bool) -> Option<(f32, f32, f32)> {
 pub fn set_db(uid: &str, input: bool, db: f32) -> bool {
     unsafe { qm_set_db(c(uid).as_ptr(), input, db) }
 }
-pub fn set_default(uid: &str, input: bool) -> bool {
-    unsafe { qm_set_standard(c(uid).as_ptr(), input) }
+#[derive(Clone, Copy)]
+pub enum Role {
+    Output = 0,
+    Input = 1,
+    /// Alert sounds of macOS.
+    Alert = 2,
+}
+pub fn set_default(uid: &str, role: Role) -> bool {
+    unsafe { qm_set_standard(c(uid).as_ptr(), role as _) }
 }
 
 // ---- Streams ----
@@ -210,14 +222,15 @@ impl Stream {
         skip.extend(raw_processes("").iter().filter(|p| p.pid as u32 == microphone && microphone != 0).map(|p| p.object));
         skip.sort_unstable();
         skip.dedup();
-        let mut stream = Self::tap(&uid, &skip, Tap::System, 1.)?;
+        let mut stream = Self::tap(&uid, &uid, &skip, Tap::System, 1.)?;
         stream.system = Some(state);
         Ok(stream)
     }
-    fn tap(uid: &str, objects: &[u32], mode: Tap, gain: f32) -> Result<Self> {
-        let name = c(uid);
-        Self::new(uid.into(), |e| unsafe {
-            qm_tap_open(name.as_ptr(), objects.as_ptr(), objects.len() as _, mode as _, gain, e)
+    /// Hears what is sent to one device. A gain tap plays it on the device `to`.
+    fn tap(from: &str, to: &str, objects: &[u32], mode: Tap, gain: f32) -> Result<Self> {
+        let names = [c(from), c(to)];
+        Self::new(to.into(), |e| unsafe {
+            qm_tap_open(names[0].as_ptr(), names[1].as_ptr(), objects.as_ptr(), objects.len() as _, mode as _, gain, e)
         })
     }
     fn alive(&self) -> bool {
@@ -277,6 +290,8 @@ pub struct App {
     pub muted: bool,
     /// Plays sound now.
     pub active: bool,
+    /// The output chosen for this app, or empty.
+    pub route: String,
 }
 struct Process {
     object: u32,
@@ -325,19 +340,21 @@ fn processes(device: &str) -> Vec<Process> {
 struct Setting {
     volume: u32,
     muted: bool,
+    /// The app plays on this device instead of its own, unless empty.
+    route: String,
     objects: Vec<u32>,
     tap: Option<Stream>,
     heard: Instant,
 }
 impl Default for Setting {
     fn default() -> Self {
-        Self { volume: 100, muted: false, objects: Vec::new(), tap: None, heard: Instant::now() }
+        Self { volume: 100, muted: false, route: String::new(), objects: Vec::new(), tap: None, heard: Instant::now() }
     }
 }
 impl Setting {
-    /// An app at 100 % without mute is not touched at all.
+    /// An app at 100 % without mute on its own output is not touched at all.
     fn plain(&self) -> bool {
-        self.volume == 100 && !self.muted
+        self.volume == 100 && !self.muted && self.route.is_empty()
     }
     fn change(&mut self, volume: Option<u32>, muted: Option<bool>) {
         if let Some(n) = volume {
@@ -375,6 +392,11 @@ impl Mixer {
         if self.apps.is_empty() {
             return Ok(());
         }
+        if self.apps.values().any(|s| !s.route.is_empty())
+            && let Ok(now) = resolve("", false)
+        {
+            self.follow(&now);
+        }
         let running = processes("");
         let mut error = None;
         self.apps.retain(|(device, key), s| {
@@ -389,14 +411,15 @@ impl Mixer {
             }
             // System sound leaves out exactly the replayed processes, so it follows every new tap.
             let mut changed = false;
-            if s.plain() || objects != s.objects || s.tap.as_ref().is_some_and(|t| !t.alive()) {
+            let to = if s.route.is_empty() { device } else { &s.route };
+            if s.plain() || objects != s.objects || s.tap.as_ref().is_some_and(|t| !t.alive() || t.uid != *to) {
                 changed = s.tap.take().is_some();
             }
             s.objects = objects;
             if !s.plain() && !s.objects.is_empty() {
                 match &s.tap {
                     Some(tap) => tap.gain(s.gain()),
-                    None => match Stream::tap(device, &s.objects, Tap::Gain, s.gain()) {
+                    None => match Stream::tap(device, to, &s.objects, Tap::Gain, s.gain()) {
                         Ok(tap) => {
                             s.tap = Some(tap);
                             changed = true;
@@ -412,6 +435,21 @@ impl Mixer {
             !s.plain() && (s.tap.is_some() || s.objects.is_empty())
         });
         error.map_or(Ok(()), Err)
+    }
+    /// Apps move to a new default output on their own. The output chosen for one stays with it.
+    fn follow(&mut self, now: &str) {
+        let left = |device: &str, s: &Setting| device != now && !s.route.is_empty();
+        let moved: Vec<_> = self.apps.iter().filter(|((d, _), s)| left(d, s)).map(|(id, _)| id.clone()).collect();
+        for id in moved {
+            let mut s = self.apps.remove(&id).unwrap_or_default();
+            if s.tap.take().is_some() {
+                replayed();
+            }
+            if s.route == now {
+                s.route.clear();
+            }
+            self.apps.insert((now.to_owned(), id.1), s);
+        }
     }
 }
 
@@ -439,12 +477,13 @@ pub fn apps(device: &str) -> Vec<App> {
             volume: setting.map_or(100, |s| s.volume),
             muted: setting.is_some_and(|s| s.muted),
             active: p.output,
+            route: setting.map(|s| s.route.clone()).unwrap_or_default(),
         });
     }
     list.retain_mut(|app| {
         let window_name = app_name(app.pid);
         // Silent background services are not apps a person would look for.
-        let show = app.active || window_name.is_some() || app.volume != 100 || app.muted;
+        let show = app.active || window_name.is_some() || app.volume != 100 || app.muted || !app.route.is_empty();
         app.name = window_name.unwrap_or_else(|| {
             Path::new(&app.key).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
         });
@@ -455,11 +494,19 @@ pub fn apps(device: &str) -> Vec<App> {
 }
 /// Changes the volume (0 to 200 %) or mute of one app on one output device.
 pub fn set_app(device: &str, key: &str, volume: Option<u32>, muted: Option<bool>) -> Result<()> {
+    update(device, key, |s| s.change(volume, muted))
+}
+/// Plays one app on another output, or with "" on the one it uses itself.
+pub fn set_route(device: &str, key: &str, to: &str) -> Result<()> {
+    let device = resolve(device, false)?;
+    update(&device, key, |s| s.route = if to == device { String::new() } else { to.into() })
+}
+fn update(device: &str, key: &str, change: impl FnOnce(&mut Setting)) -> Result<()> {
     let device = resolve(device, false)?;
     let mut mixer = lock();
     let id = (device, key.to_owned());
     let mut next = mixer.apps.remove(&id).unwrap_or_default();
-    next.change(volume, muted);
+    change(&mut next);
     next.heard = Instant::now();
     if !next.plain()
         && let Err(e) = permit()
@@ -530,6 +577,22 @@ mod tests {
         assert_eq!((s.volume, s.gain(), s.plain()), (100, 0., false));
         s.change(None, Some(false));
         assert!(s.plain());
+    }
+    #[test]
+    fn chosen_outputs_follow_the_default_one() {
+        let mut mixer = Mixer::default();
+        let id = |device: &str, app: &str| (device.to_owned(), app.to_owned());
+        let routed = |to: &str| Setting { route: to.into(), ..Setting::default() };
+        assert!(!routed("usb").plain());
+        mixer.apps.insert(id("speakers", "music"), routed("usb"));
+        mixer.apps.insert(id("speakers", "chat"), routed("airpods"));
+        mixer.apps.insert(id("speakers", "game"), Setting { volume: 50, ..Setting::default() });
+        mixer.follow("usb");
+        // Music already plays there, chat stays on its own output, a plain volume belongs to its device.
+        assert!(mixer.apps[&id("usb", "music")].plain());
+        assert_eq!(mixer.apps[&id("usb", "chat")].route, "airpods");
+        assert_eq!(mixer.apps[&id("speakers", "game")].volume, 50);
+        assert_eq!(mixer.apps.len(), 3);
     }
     #[test]
     #[ignore = "plays silence on the default output"]
@@ -615,7 +678,7 @@ mod tests {
         let tone = tone();
         let object = object_of(tone.0.id());
         let uid = resolve("", false).unwrap();
-        let meter = Stream::tap(&uid, &[object], Tap::Meter, 1.).unwrap();
+        let meter = Stream::tap(&uid, &uid, &[object], Tap::Meter, 1.).unwrap();
         thread::sleep(Duration::from_millis(800));
         let level = meter.peak(false);
         println!("meter peak {level}, tone {LEVEL}");
@@ -626,9 +689,9 @@ mod tests {
         }
         assert!((level - LEVEL).abs() < LEVEL * 0.2);
         for gain in [0.5, 2., 0.] {
-            let tap = Stream::tap(&uid, &[object], Tap::Gain, gain).unwrap();
+            let tap = Stream::tap(&uid, &uid, &[object], Tap::Gain, gain).unwrap();
             // What this process plays, which is only the replay.
-            let own = Stream::tap(&uid, &[own_object()], Tap::Meter, 1.).unwrap();
+            let own = Stream::tap(&uid, &uid, &[own_object()], Tap::Meter, 1.).unwrap();
             thread::sleep(Duration::from_millis(800));
             tap.peak(true);
             own.peak(false);

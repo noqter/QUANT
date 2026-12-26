@@ -1,3 +1,4 @@
+mod bar;
 mod capture;
 mod clicker;
 mod connect;
@@ -194,46 +195,51 @@ fn tray_menu(en: bool) -> Result<Menu> {
     }
     Ok(menu)
 }
-fn tray(a: &AppHandle, en: bool) -> Result<tray_icon::TrayIcon> {
-    let menu = tray_menu(en)?;
-    let app = a.clone();
-    MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| match e.id.0.as_str() {
-        "cover" => {
-            if cover::active() {
-                cover::hide();
-            } else if let Err(e) = cover::show(&app) {
-                let _ = app.emit("capture-warning", e);
-                app.visible(true);
-            }
+/// An action from the menu bar, on the main thread.
+fn command(app: &AppHandle, id: &str) {
+    let done = match id {
+        "cover" if cover::active() => {
+            cover::hide();
+            Ok(())
         }
-        "clip" => {
-            if let Err(e) = capture::dispatch(&app, "clip") {
-                let _ = app.emit("capture-warning", e);
-                app.visible(true);
-            }
+        "cover" => cover::show(app),
+        "clip" | "record" | "replay" => capture::dispatch(app, id),
+        "shot" => {
+            shot::start(app, shot::Mode::Pick, false);
+            Ok(())
         }
-        "shot" => shot::start(&app, shot::Mode::Pick, false),
-        "folder" => {
-            if let Ok(p) = folder(app.clone()) {
-                if let Err(e) = system::explore(&p, false) {
-                    let _ = app.emit("capture-warning", e);
-                    app.visible(true)
-                }
-            }
-        }
+        "folder" => folder(app.clone()).and_then(|p| system::explore(&p, false)),
         "quit" => {
             app.quit.store(true, SeqCst);
             app.visible(true);
-            app.ctx.send_viewport_cmd(ViewportCommand::Close)
+            app.ctx.send_viewport_cmd(ViewportCommand::Close);
+            Ok(())
         }
         "mode" => {
             app.visible(true);
-            let _ = app.emit("mode", true);
+            app.emit("mode", true)
         }
-        _ => app.visible(true),
-    })));
+        "show" => {
+            app.visible(true);
+            Ok(())
+        }
+        // A tool or a page.
+        _ => {
+            app.visible(true);
+            app.emit("open", id)
+        }
+    };
+    if let Err(e) = done {
+        let _ = app.emit("capture-warning", e);
+        app.visible(true);
+    }
+}
+fn tray(a: &AppHandle, en: bool) -> Result<tray_icon::TrayIcon> {
+    let menu = tray_menu(en)?;
     let app = a.clone();
-    TrayIconEvent::set_event_handler(Some(move |e| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| command(&app, &e.id.0))));
+    bar::init(a);
+    TrayIconEvent::set_event_handler(Some(|e| {
         if matches!(
             e,
             TrayIconEvent::Click {
@@ -242,17 +248,19 @@ fn tray(a: &AppHandle, en: bool) -> Result<tray_icon::TrayIcon> {
                 ..
             }
         ) {
-            app.visible(true)
+            bar::toggle()
         }
     }));
     let icon = logo();
-    TrayIconBuilder::new()
+    let tray = TrayIconBuilder::new()
         .with_tooltip("QUANT")
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .with_icon(tray_icon::Icon::from_rgba(icon.rgba, icon.width, icon.height).map_err(err)?)
         .build()
-        .map_err(err)
+        .map_err(err)?;
+    bar::under(&tray);
+    Ok(tray)
 }
 fn logo() -> IconData {
     let img = image::load_from_memory(include_bytes!("../../tray.png"))
@@ -582,6 +590,17 @@ impl App {
         while let Ok((id, v)) = self.rx.try_recv() {
             match id {
                 "mode" if self.preview.is_none() => self.toggle(),
+                "open" if self.preview.is_none() && !self.guide.open => {
+                    let id = v.as_str().unwrap_or_default();
+                    match self.items.iter().position(|t| t["id"] == id) {
+                        Some(i) if self.page != "tool" || self.selected != i => {
+                            self.go("tools");
+                            self.open_tool(i)
+                        }
+                        Some(_) => {}
+                        None => self.go(id),
+                    }
+                }
                 "suite" => self.suite_event(v.as_str().unwrap_or_default()),
                 "suite-error" => self.notice = v.as_str().unwrap_or_default().into(),
                 "shot" => self.shot_event(v),
@@ -677,6 +696,7 @@ impl App {
             self.p.look.badge_alpha(),
         );
         shot::configure(&self.p.shot, self.p.record.sounds);
+        bar::configure(&self.p);
     }
     fn persist(&mut self) {
         // The size changes with every step of a drag. Save it once, at the end.

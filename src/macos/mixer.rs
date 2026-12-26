@@ -232,13 +232,7 @@ impl Engine {
             if level.is_some_and(|n| n > 100) && (app.muted || !app.active) {
                 return Err("boost".into());
             }
-            audio::set_app(&v.id, &app.key, level, mute).map_err(|e| {
-                if e.contains("System Audio Recording") {
-                    "permission"
-                } else {
-                    "boost"
-                }
-            })?;
+            audio::set_app(&v.id, &app.key, level, mute).map_err(|e| code(&e))?;
         }
         v.rows = audio::apps(&v.id)
             .into_iter()
@@ -255,7 +249,31 @@ impl Engine {
         Ok(v)
     }
 }
-fn percent(n: f32) -> u32 {
+/// Why an app volume did not change.
+pub(super) fn code(error: &str) -> &'static str {
+    if error.contains("System Audio Recording") { "permission" } else { "boost" }
+}
+pub(super) fn message(en: bool, code: &str) -> &'static str {
+    match code {
+        "mic_changed" => tr(
+            en,
+            "Nastavení mikrofonu se změnilo. Zkontroluj hodnotu a potvrď ji znovu.",
+            "Microphone settings changed. Check the value and reapply.",
+        ),
+        "boost" => tr(
+            en,
+            "Hlasitost aplikace se nepodařilo změnit. Hraje dál normálně.",
+            "App volume could not be changed. The app plays at its normal volume.",
+        ),
+        "permission" => tr(
+            en,
+            "QUANT potřebuje oprávnění k nahrávání zvuku systému. Povol ho v Nastavení systému > Soukromí a zabezpečení > Nahrávání obrazovky a zvuku systému a zkus to znovu.",
+            "QUANT needs the System Audio Recording permission. Allow it in System Settings > Privacy & Security > Screen & System Audio Recording and try again.",
+        ),
+        _ => tr(en, "Zvukové zařízení se nepodařilo nastavit.", "Could not access the audio device."),
+    }
+}
+pub(super) fn percent(n: f32) -> u32 {
     (n.clamp(0., 1.) * 100.).round() as u32
 }
 
@@ -723,25 +741,7 @@ impl App {
                 .request_repaint_after(Duration::from_millis(if p.pending[i] { 60 } else { 410 }));
         }
         if !p.errors[i].is_empty() {
-            let msg = match p.errors[i].as_str() {
-                "mic_changed" => t(
-                    "Nastavení mikrofonu se změnilo. Zkontroluj hodnotu a potvrď ji znovu.",
-                    "Microphone settings changed. Check the value and reapply.",
-                ),
-                "boost" => t(
-                    "Hlasitost aplikace se nepodařilo změnit. Hraje dál normálně.",
-                    "App volume could not be changed. The app plays at its normal volume.",
-                ),
-                "permission" => t(
-                    "QUANT potřebuje oprávnění k nahrávání zvuku systému. Povol ho v Nastavení systému > Soukromí a zabezpečení > Nahrávání obrazovky a zvuku systému a zkus to znovu.",
-                    "QUANT needs the System Audio Recording permission. Allow it in System Settings > Privacy & Security > Screen & System Audio Recording and try again.",
-                ),
-                _ => t(
-                    "Zvukové zařízení se nepodařilo nastavit.",
-                    "Could not access the audio device.",
-                ),
-            };
-            ui.colored_label(RED, msg).on_hover_text(&p.errors[i]);
+            ui.colored_label(RED, message(en, &p.errors[i])).on_hover_text(&p.errors[i]);
             if ui.button(t("Obnovit", "Refresh")).clicked() {
                 p.errors[i].clear();
                 p.last[i] = None;

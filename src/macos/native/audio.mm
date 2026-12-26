@@ -15,7 +15,7 @@ static NSString *const kOwn = @"cz.breakthepattern.quant.audio.";
 struct QmDevice {
     char uid[256];
     char name[256];
-    bool input, output, standard_in, standard_out;
+    bool input, output, standard_in, standard_out, standard_alert;
 };
 struct QmProcess {
     uint32_t object;
@@ -65,9 +65,10 @@ static AudioObjectID device(const char *uid) {
 }
 
 extern "C" int qm_audio_devices(QmDevice *out, int cap) {
-    AudioObjectID def_in = 0, def_out = 0;
+    AudioObjectID def_in = 0, def_out = 0, def_alert = 0;
     get(kAudioObjectSystemObject, address(kAudioHardwarePropertyDefaultInputDevice), &def_in);
     get(kAudioObjectSystemObject, address(kAudioHardwarePropertyDefaultOutputDevice), &def_out);
+    get(kAudioObjectSystemObject, address(kAudioHardwarePropertyDefaultSystemOutputDevice), &def_alert);
     int n = 0;
     for (AudioObjectID id : objects(kAudioObjectSystemObject, address(kAudioHardwarePropertyDevices))) {
         @autoreleasepool {
@@ -80,6 +81,7 @@ extern "C" int qm_audio_devices(QmDevice *out, int cap) {
             d.output = hasStreams(id, false);
             d.standard_in = id == def_in;
             d.standard_out = id == def_out;
+            d.standard_alert = id == def_alert;
             fill(d.uid, sizeof(d.uid), uid);
             fill(d.name, sizeof(d.name), string(id, kAudioObjectPropertyName));
             if (d.input || d.output) n++;
@@ -160,9 +162,12 @@ extern "C" bool qm_db_range(const char *uid, bool input, float *min, float *max,
 extern "C" bool qm_set_db(const char *uid, bool input, float db) {
     return setAll(device(uid), kAudioDevicePropertyVolumeDecibels, input, (Float32)db);
 }
-extern "C" bool qm_set_standard(const char *uid, bool input) {
+// kind 0: output, 1: input, 2: output of the alert sounds.
+extern "C" bool qm_set_standard(const char *uid, int kind) {
     AudioObjectID id = device(uid);
-    auto at = address(input ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice);
+    auto at = address(kind == 0   ? kAudioHardwarePropertyDefaultOutputDevice
+                      : kind == 1 ? kAudioHardwarePropertyDefaultInputDevice
+                                  : kAudioHardwarePropertyDefaultSystemOutputDevice);
     return id && AudioObjectSetPropertyData(kAudioObjectSystemObject, &at, 0, nullptr, sizeof(id), &id) == noErr;
 }
 
@@ -388,11 +393,12 @@ static NSArray<NSNumber *> *numbers(const uint32_t *list, int n) {
     for (int i = 0; i < n; i++) [array addObject:@(list[i])];
     return array;
 }
-// mode 0: everything sent to the device except `list`. 1: level of `list`. 2: `list` muted and replayed with a gain.
-extern "C" void *qm_tap_open(const char *uid, const uint32_t *list, int n, int mode, float gain, char **error) {
+// mode 0: everything sent to the device except `list`. 1: level of `list`. 2: `list` muted and replayed
+// with a gain on the device `to`.
+extern "C" void *qm_tap_open(const char *uid, const char *to, const uint32_t *list, int n, int mode, float gain, char **error) {
     @autoreleasepool {
-        AudioObjectID id = device(uid);
-        if (!id || !hasStreams(id, false)) return fail(error, @"device not found", 0), nullptr;
+        AudioObjectID id = device(to);
+        if (!device(uid) || !id || !hasStreams(id, false)) return fail(error, @"device not found", 0), nullptr;
         CATapDescription *what =
             mode == 0 ? [[CATapDescription alloc] initExcludingProcesses:numbers(list, n) andDeviceUID:text(uid) withStream:0]
                       : [[CATapDescription alloc] initWithProcesses:numbers(list, n) andDeviceUID:text(uid) withStream:0];
@@ -411,8 +417,8 @@ extern "C" void *qm_tap_open(const char *uid, const uint32_t *list, int n, int m
             @kAudioAggregateDeviceNameKey : @"QUANT",
             @kAudioAggregateDeviceIsPrivateKey : @YES,
             @kAudioAggregateDeviceTapAutoStartKey : @YES,
-            @kAudioAggregateDeviceMainSubDeviceKey : text(uid),
-            @kAudioAggregateDeviceSubDeviceListKey : @[ @{@kAudioSubDeviceUIDKey : text(uid)} ],
+            @kAudioAggregateDeviceMainSubDeviceKey : text(to),
+            @kAudioAggregateDeviceSubDeviceListKey : @[ @{@kAudioSubDeviceUIDKey : text(to)} ],
             @kAudioAggregateDeviceTapListKey : @[ @{
                 @kAudioSubTapUIDKey : what.UUID.UUIDString,
                 @kAudioSubTapDriftCompensationKey : @YES,
