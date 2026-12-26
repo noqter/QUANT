@@ -1,16 +1,15 @@
-//! Entry point of the Linux build. The Windows application keeps its own
-//! entry point in `main.rs`; on Windows this binary is an empty stub so that
-//! `cargo check --all-targets` keeps working there.
-#[cfg(not(windows))]
+// Entry point of the Linux build. Other targets skip the Linux modules
+// so that `cargo check --all-targets` works everywhere.
+#[cfg(target_os = "linux")]
 #[path = "linux_app.rs"]
 mod linux_app;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 mod symbols;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn main() -> eframe::Result {
     linux_app::run()
 }
 
-#[cfg(windows)]
+#[cfg(not(target_os = "linux"))]
 fn main() {}

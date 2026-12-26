@@ -4,6 +4,7 @@ pub mod document;
 pub mod engine;
 pub mod extras;
 pub mod mega;
+#[cfg(not(target_os = "macos"))]
 pub mod netcheck;
 mod pictures;
 pub mod system;
@@ -12,6 +13,22 @@ pub mod system;
 mod tests {
     use crate::engine::{Job, process};
     use std::{path::Path, sync::atomic::AtomicBool};
+    #[cfg(not(target_os = "macos"))]
+    use crate::engine::trash_entry;
+
+    // Exercise the same checks and cache cleanup without sending test files
+    // to the current user's macOS Trash. Keep the fixture recoverable.
+    #[cfg(target_os = "macos")]
+    fn trash_entry(folder: &Path, path: &Path, size: u64, modified: u64, cache: &Path) -> crate::engine::Result<()> {
+        crate::engine::trash_entry_with(folder, path, size, modified, cache, |src| {
+            std::fs::create_dir_all(cache).map_err(crate::engine::err)?;
+            let saved = cache.join("recycled");
+            let bytes = std::fs::read(src).unwrap();
+            crate::system::move_without_overwrite(src, &saved)?;
+            assert_eq!(std::fs::read(saved).unwrap(), bytes);
+            Ok(())
+        })
+    }
     fn run(kind: &str, source: &str, option: &str, dir: &Path) -> std::path::PathBuf {
         let file = process(
             Job {
@@ -80,6 +97,20 @@ mod tests {
                     (350, 300)
                 }
             );
+        }
+        #[cfg(target_os = "macos")]
+        if !crate::engine::cutout_model().is_file() {
+            // The native app uses Vision. Standalone Cargo builds may lack
+            // the optional model and must fail without trying a download.
+            let job = Job {
+                kind: "cutout".into(),
+                source: photo.to_str().unwrap().into(),
+                option: String::new(),
+            };
+            let error = process(job, d, &AtomicBool::new(false)).unwrap_err();
+            assert!(error.contains("u2netp.onnx"), "{error}");
+            assert!(!d.join("Images/objekt - cutout.png").exists());
+            return;
         }
         for _ in 0..2 {
             let cut = run("cutout", photo.to_str().unwrap(), "", d);
@@ -302,7 +333,7 @@ mod tests {
     }
     #[test]
     fn output_sorts_into_subfolders() {
-        use crate::engine::{library, publish, tidy, trash_entry};
+        use crate::engine::{library, publish, tidy};
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
         for f in ["QUANT Clip 1.mp4", "Quiver Recording 1.mp4", "QUANT Voice 1.wav", "holiday.mp4"] {
@@ -418,6 +449,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_secs(3));
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn autostart_entry_and_trash() {
         use crate::system::*;
@@ -445,7 +477,7 @@ mod tests {
         let f = folder.join("QUANT Clip č. 2.mp4");
         std::fs::write(&f, b"disposable test").unwrap();
         let e = crate::engine::library(&folder).pop().unwrap();
-        crate::engine::trash_entry(
+        trash_entry(
             &folder,
             &e.path,
             e.size,
@@ -457,7 +489,7 @@ mod tests {
     }
     #[test]
     fn delete_only_confirmed_media() {
-        use crate::engine::{library, trash_entry};
+        use crate::engine::library;
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let clip = d.join("Vectra-Clip-123.mp4");

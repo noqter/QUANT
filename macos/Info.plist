@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>QUANT</string>
+  <key>CFBundleDisplayName</key><string>QUANT</string>
+  <key>CFBundleIdentifier</key><string>org.quant-community.mac.alpha</string>
+  <key>CFBundleExecutable</key><string>QUANT</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.24.1</string>
+  <key>CFBundleVersion</key><string>9</string>
+  <key>CFBundleIconFile</key><string>QUANT.icns</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSHumanReadableCopyright</key><string>© 2026 noqter and QUANT contributors · Independent macOS Alpha</string>
+  <key>NSMicrophoneUsageDescription</key><string>Use the microphone for a recording, live monitoring or voice effects that you start.</string>
+  <key>NSAudioCaptureUsageDescription</key><string>Capture system audio for app mixing, recordings or Wi-Fi playback when you start a session.</string>
+  <key>NSScreenCaptureUsageDescription</key><string>Capture the screen for recordings, screenshots, selected text or screen mirroring when you choose to start.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Connect to a device you pair on the same local network for file sharing, input or streaming.</string>
+  <key>NSAccessibilityUsageDescription</key><string>Click where you point, press selected buttons or send actions from your approved phone.</string>
+</dict>
+</plist>

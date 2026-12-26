@@ -60,6 +60,14 @@ fn youtube(text: &str) -> Result<String> {
     Ok(format!("https://www.youtube.com/watch?v={id}"))
 }
 
+#[cfg(target_os = "macos")]
+mod mac_tools;
+#[cfg(target_os = "macos")]
+pub use mac_tools::{tool, tools};
+#[cfg(target_os = "macos")]
+pub(crate) use mac_tools::model_root;
+
+#[cfg(not(target_os = "macos"))]
 pub fn tools() -> PathBuf {
     let dir = std::env::current_exe()
         .unwrap()
@@ -91,8 +99,8 @@ pub fn tools() -> PathBuf {
     dir
 }
 /// Platform file name for a bundled tool. The interface and the job engine
-/// always refer to the Windows names; Linux drops `.exe` and maps the ONNX
-/// Runtime DLL to its shared library name.
+/// always refer to the Windows names. Unix targets drop `.exe` and use
+/// their native ONNX Runtime library names.
 pub fn tool_file_name(name: &str) -> String {
     #[cfg(windows)]
     {
@@ -101,13 +109,18 @@ pub fn tool_file_name(name: &str) -> String {
     #[cfg(not(windows))]
     {
         if name == "onnxruntime.dll" {
-            "libonnxruntime.so".into()
+            if cfg!(target_os = "macos") {
+                "libonnxruntime.dylib".into()
+            } else {
+                "libonnxruntime.so".into()
+            }
         } else {
             name.strip_suffix(".exe").unwrap_or(name).to_owned()
         }
     }
 }
 /// Bundled copy next to the executable first, otherwise whatever the system PATH provides.
+#[cfg(not(target_os = "macos"))]
 pub fn tool(name: &str) -> PathBuf {
     let name = tool_file_name(name);
     let bundled = tools().join(&name);
@@ -116,6 +129,14 @@ pub fn tool(name: &str) -> PathBuf {
     } else {
         PathBuf::from(name)
     }
+}
+pub(crate) fn cutout_model() -> PathBuf {
+    let name = "u2netp.onnx";
+    #[cfg(target_os = "macos")]
+    let dir = model_root(name);
+    #[cfg(not(target_os = "macos"))]
+    let dir = tools();
+    dir.join(name)
 }
 pub fn hidden(mut cmd: Command) -> Command {
     #[cfg(windows)]
@@ -166,9 +187,21 @@ const RESIZABLE: &[&str] = &[
     "twittervideo",
 ];
 
+/// Distinguish local paths from the URL and plain-text inputs.
+pub fn takes_file(kind: &str) -> bool {
+    kind != "qr" && !ONLINE.contains(&kind)
+}
+
 pub fn dependencies() -> std::collections::BTreeMap<&'static str, Vec<&'static str>> {
     let dir = tools();
+    #[cfg(target_os = "macos")]
+    let on_path = |name: &str| {
+        let path = tool(name);
+        path.is_absolute() && path.is_file()
+    };
+    #[cfg(not(target_os = "macos"))]
     let path = std::env::var_os("PATH").unwrap_or_default();
+    #[cfg(not(target_os = "macos"))]
     let on_path = |name: &str| {
         let name = tool_file_name(name);
         tool(&name).is_absolute()
@@ -235,7 +268,7 @@ pub fn dependencies() -> std::collections::BTreeMap<&'static str, Vec<&'static s
         missing.insert(id, media.clone());
     }
     let mut cutout = Vec::new();
-    if !dir.join("u2netp.onnx").is_file() {
+    if !cutout_model().is_file() {
         cutout.push("u2netp.onnx");
     }
     let runtime_missing = if cfg!(windows) {
@@ -715,7 +748,41 @@ fn yt_command(job: &Job, dir: &Path, mode: download::Mode) -> Result<Command> {
     Ok(cmd)
 }
 
-fn ffmpeg(job: &Job, path: &Path) -> Result<Command> {
+#[cfg(target_os = "macos")]
+pub(crate) fn preserve_vfr(cmd: &mut Command, src: &Path, dir: &Path, cancel: &AtomicBool) -> Result<()> {
+    // With reordered H.264 frames FFmpeg can shorten a long final sample
+    // to the nominal frame interval. Keep B-frames on constant-rate video.
+    if variable_rate(src, dir, cancel)? {
+        cmd.args(["-bf", "0"]);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn variable_rate(src: &Path, dir: &Path, cancel: &AtomicBool) -> Result<bool> {
+    let rates = video_fields(src, dir, cancel, "V:0", "stream=r_frame_rate,avg_frame_rate")?;
+    Ok(rates.as_deref().and_then(|s| s.trim().split_once(','))
+        .is_some_and(|(a, b)| a != b && a != "0/0" && b != "0/0"))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn video_fields(
+    src: &Path, dir: &Path, cancel: &AtomicBool, stream: &str, fields: &str,
+) -> Result<Option<String>> {
+    let info = dir.join("video-info.csv");
+    let mut probe = Command::new(tool("ffprobe.exe"));
+    probe.args([
+        "-v", "error", "-protocol_whitelist", "file,pipe", "-select_streams", stream,
+        "-show_entries", fields, "-of", "csv=p=0", "-o",
+    ]).arg(&info).arg(src);
+    let probed = run(probe, dir, cancel).is_ok();
+    // Older standalone FFprobes may lack -o. Let FFmpeg handle the source
+    // normally in that case, but never start it after cancellation.
+    check(cancel)?;
+    Ok(if probed { fs::read_to_string(info).ok() } else { None })
+}
+
+fn ffmpeg(job: &Job) -> Result<Command> {
     let mut cmd = Command::new(tool("ffmpeg.exe"));
     cmd.args([
         "-hide_banner",
@@ -726,6 +793,8 @@ fn ffmpeg(job: &Job, path: &Path) -> Result<Command> {
         "-protocol_whitelist",
         "file,pipe",
     ]);
+    #[cfg(target_os = "macos")]
+    let mut frame_offset = 0.0;
     if job.kind == "frame" {
         let at = job
             .option
@@ -734,10 +803,35 @@ fn ffmpeg(job: &Job, path: &Path) -> Result<Command> {
         if !(0.0..=86400.0).contains(&at) {
             return Err("Neplatný čas snímku.".into());
         }
+        #[cfg(target_os = "macos")]
+        {
+            // Seeking inside a transport stream can skip the keyframe for
+            // the requested timestamp. Leave a short decoding lead-in.
+            let ext = Path::new(&job.source).extension().unwrap_or_default().to_ascii_lowercase();
+            if matches!(ext.to_str(), Some("ts" | "mts" | "m2ts" | "flv")) {
+                frame_offset = at.min(5.0);
+            }
+            let seek = at - frame_offset;
+            if seek > 0.0 {
+                cmd.args(["-noaccurate_seek", "-ss", &format!("{seek:.3}")]);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
         cmd.args(["-ss", &format!("{at:.3}")]);
+    } else if cfg!(target_os = "macos") {
+        // Header-only files (e.g. all silence removed) are not usable media.
+        cmd.args(["-abort_on", "empty_output"]);
     }
     if job.kind == "repeat" {
         cmd.args(["-stream_loop", &extras::loops(&job.option)?]);
+    }
+    if job.kind == "gif" {
+        if !matches!(job.option.as_str(), "3" | "5" | "10") {
+            return Err("Neplatná volba.".into());
+        }
+        // palettegen waits for end-of-stream. Limit input decoding before
+        // splitting the stream, otherwise paletteuse can queue the whole file.
+        cmd.args(["-t", &job.option]);
     }
     cmd.arg("-i").arg(&job.source);
     match job.kind.as_str() {
@@ -745,6 +839,10 @@ fn ffmpeg(job: &Job, path: &Path) -> Result<Command> {
             extras::filters(job, &mut cmd)?
         }
         "frame" => {
+            // Keep the frame on screen at the requested millisecond, even
+            // when the next timestamp is past the end of a variable-rate clip.
+            #[cfg(target_os = "macos")]
+            cmd.args(["-vf", &format!("setpts=PTS-{frame_offset:.3}/TB,fps=1000:start_time=0:round=up:eof_action=pass")]);
             cmd.args(["-map", "0:V:0", "-frames:v", "1", "-an", "-update", "1"]);
         }
         "volume" => {
@@ -770,7 +868,7 @@ fn ffmpeg(job: &Job, path: &Path) -> Result<Command> {
                 "2",
             ]);
         }
-        "gif" if ["3", "5", "10"].contains(&job.option.as_str()) => {
+        "gif" => {
             cmd.args(["-t",&job.option,"-map","0:V:0","-an","-vf","fps=12,scale=min(640\\,iw):-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse","-loop","0"]);
         }
         "mute" => {
@@ -829,13 +927,55 @@ fn ffmpeg(job: &Job, path: &Path) -> Result<Command> {
         }
         _ => return Err("Neplatná volba.".into()),
     }
-    cmd.arg(path);
+    // Low-rate MP3 output can decode with 529 extra silent samples.
+    // Use the same sample rate as the other audio tools for voice recordings.
+    #[cfg(target_os = "macos")]
+    if job.kind == "volume" || (job.kind == "extract" && job.option == "mp3") {
+        cmd.args(["-ar", "48000"]);
+    }
     Ok(cmd)
+}
+
+fn run_media(job: &Job, path: &Path, dir: &Path, cancel: &AtomicBool) -> Result<()> {
+    let mut cmd = ffmpeg(job)?;
+    #[cfg(target_os = "macos")]
+    if path.extension().is_some_and(|ext| ext == "mp4")
+        && !matches!(job.kind.as_str(), "speed" | "fps")
+    {
+        preserve_vfr(&mut cmd, Path::new(&job.source), dir, cancel)?;
+    }
+    cmd.arg(path);
+    run(cmd, dir, cancel).map_err(|error| {
+        if job.kind == "silence" && error == "Výsledek je prázdný." {
+            "Po odstranění ticha nezůstal žádný zvuk. Zkus jinou mez.".into()
+        } else {
+            error
+        }
+    })
+}
+
+#[test]
+fn gif_limits_the_input_before_building_the_palette() {
+    let mut job = Job {
+        kind: "gif".into(),
+        source: "video.mp4".into(),
+        option: "3".into(),
+    };
+    let cmd = ffmpeg(&job).unwrap();
+    let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+    assert!(args.windows(3).any(|a| a == ["-t", "3", "-i"]));
+    job.option = "3600".into();
+    assert!(ffmpeg(&job).is_err());
 }
 
 /// Errors start in Czech. The rest of the line, a file or a reason, stays.
 const ENGLISH: &[(&str, &str)] = &[
     ("Vyber existující místní soubor.", "Choose a file that exists on this PC."),
+    ("Zadej odkaz nebo text.", "Enter a link or text."),
+    ("Vlož odkaz na jedno video z YouTube.", "Paste a link to one YouTube video."),
+    ("Vlož veřejný odkaz na jeden klip nebo záznam z vybrané služby.", "Paste a public link to one clip or recording from the selected service."),
+    ("Neplatná kvalita.", "Invalid quality."),
+    ("Soubor se nepodařilo získat. Zkontroluj, zda je video veřejné a nejde o živý přenos.", "The file could not be retrieved. Choose a public recording that is no longer live."),
     ("Vlož odkaz na jedno video z TikToku.", "Paste a link to one TikTok video."),
     ("Neplatný čas snímku.", "Invalid frame time."),
     ("Neplatný formát.", "Invalid format."),
@@ -853,6 +993,7 @@ const ENGLISH: &[(&str, &str)] = &[
     ("Zadej 16 až 16384 px.", "Enter 16 to 16384 px."),
     ("Neznámý nástroj.", "Unknown tool."),
     ("Výsledek je prázdný.", "The result is empty."),
+    ("Po odstranění ticha nezůstal žádný zvuk. Zkus jinou mez.", "No audio remains after removing silence. Try a different threshold."),
     ("Soubor se změnil nebo už není v knihovně. Obnov seznam.", "The file changed or left the library. Refresh the list."),
     ("Náhled se nepodařilo vytvořit.", "The preview couldn't be made."),
     ("Konec výřezu musí být aspoň půl sekundy za začátkem.", "The end must be at least half a second after the start."),
@@ -927,6 +1068,10 @@ pub(crate) fn run(cmd: Command, dir: &Path, cancel: &AtomicBool) -> Result<()> {
         .file_name()
         .is_some_and(|s| s == tool_file_name("yt-dlp.exe").as_str());
     let mut cmd = hidden(cmd);
+    // Keep subprocesses such as the FFmpeg instance started by yt-dlp
+    // in the same private group so cancellation reaches the entire job.
+    #[cfg(target_os = "macos")]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd
         .stdout(if report {
             Stdio::piped()
@@ -969,6 +1114,10 @@ pub(crate) fn run(cmd: Command, dir: &Path, cancel: &AtomicBool) -> Result<()> {
             if details.contains("matches no streams") {
                 return Err("Soubor neobsahuje požadovanou stopu.".into());
             }
+            #[cfg(target_os = "macos")]
+            if details.contains("Output file is empty") {
+                return Err("Výsledek je prázdný.".into());
+            }
             let line = details
                 .lines()
                 .find(|x| x.starts_with("ERROR"))
@@ -983,6 +1132,11 @@ pub(crate) fn run(cmd: Command, dir: &Path, cancel: &AtomicBool) -> Result<()> {
                     .creation_flags(0x08000000)
                     .args(["/PID", &child.id().to_string(), "/T", "/F"])
                     .output();
+            }
+            #[cfg(target_os = "macos")]
+            {
+                // SAFETY: this live, unreaped child's PID is its own group ID.
+                unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
             }
             let _ = child.kill();
             let _ = child.wait();
@@ -1134,7 +1288,7 @@ pub fn process_many(job: Job, output: &Path, cancel: &AtomicBool) -> Result<Vec<
     let src = Path::new(&job.source);
     let opt = job.option.as_str();
     let kind = job.kind.as_str();
-    if !ONLINE.contains(&kind) && kind != "qr" && (!src.is_absolute() || !src.is_file()) {
+    if takes_file(kind) && (!src.is_absolute() || !src.is_file()) {
         return Err("Vyber existující místní soubor.".into());
     }
     let stem = src
@@ -1144,6 +1298,10 @@ pub fn process_many(job: Job, output: &Path, cancel: &AtomicBool) -> Result<Vec<
         .chars()
         .take(80)
         .collect::<String>();
+    let result_file = |tag: &str, ext: &str| {
+        let label = if cfg!(target_os = "macos") { kind } else { tag };
+        dir.join(format!("{stem} - {label}.{ext}"))
+    };
     let path = match kind {
         "fit" | "reframe" => crate::workshop::video(&job, dir, &stem, cancel)?,
         "mega" => crate::mega::convert(&job, dir, &stem, cancel)?,
@@ -1155,47 +1313,47 @@ pub fn process_many(job: Job, output: &Path, cancel: &AtomicBool) -> Result<Vec<
             } else {
                 "mp4"
             };
-            let file = dir.join(format!("{stem} - {k}.{ext}"));
-            run(ffmpeg(&job, &file)?, dir, cancel)?;
+            let file = result_file(k, ext);
+            run_media(&job, &file, dir, cancel)?;
             file
         }
         k if extras::IMAGE.contains(&k) => {
             let ext = if k == "jpeg" { "jpg" } else { "png" };
-            let file = dir.join(format!("{stem} - {k}.{ext}"));
+            let file = result_file(k, ext);
             extras::picture(&job, &file)?;
             file
         }
         "frame" | "volume" => {
-            let file = dir.join(if kind == "frame" {
-                format!("{stem} - snimek.png")
+            let file = if kind == "frame" {
+                result_file("snimek", "png")
             } else {
-                format!("{stem} - hlasitost.mp3")
-            });
-            run(ffmpeg(&job, &file)?, dir, cancel)?;
+                result_file("hlasitost", "mp3")
+            };
+            run_media(&job, &file, dir, cancel)?;
             if kind == "frame" && !file.is_file() {
                 return Err("Čas je za koncem videa. Zvol dřívější snímek.".into());
             }
             file
         }
         "gif" | "mute" => {
-            let file = dir.join(if kind == "gif" {
-                format!("{stem} - animace.gif")
+            let file = if kind == "gif" {
+                result_file("animace", "gif")
             } else {
-                format!("{stem} - bez zvuku.mp4")
-            });
-            run(ffmpeg(&job, &file)?, dir, cancel)?;
+                result_file("bez zvuku", "mp4")
+            };
+            run_media(&job, &file, dir, cancel)?;
             file
         }
         "compress" | "extract" => {
             let file = if kind == "compress" {
-                dir.join(format!("{stem} - mensi.mp4"))
+                result_file("mensi", "mp4")
             } else {
                 if !["mp3", "wav", "flac"].contains(&opt) {
                     return Err("Neplatný formát.".into());
                 }
-                dir.join(format!("{stem} - zvuk.{opt}"))
+                result_file("zvuk", opt)
             };
-            run(ffmpeg(&job, &file)?, dir, cancel)?;
+            run_media(&job, &file, dir, cancel)?;
             file
         }
         "cutout" | "convert" | "resize" | "rotate" => {
@@ -1217,7 +1375,7 @@ pub fn process_many(job: Job, output: &Path, cancel: &AtomicBool) -> Result<Vec<
                     (rotated, "otoceno", "png")
                 }
                 "cutout" => (
-                    pictures::cutout(img, &tools().join("u2netp.onnx"))?,
+                    pictures::cutout(img, &cutout_model())?,
                     "bez pozadi",
                     "png",
                 ),
@@ -1232,13 +1390,13 @@ pub fn process_many(job: Job, output: &Path, cancel: &AtomicBool) -> Result<Vec<
                 }
                 _ => return Err("Neplatný formát.".into()),
             };
-            let file = dir.join(format!("{stem} - {tag}.{ext}"));
+            let file = result_file(tag, ext);
             check(cancel)?;
             pictures::save(img, &file, ext)?;
             file
         }
         "qr" => {
-            let file = dir.join("QR kod.png");
+            let file = dir.join(if cfg!(target_os = "macos") { "QR code.png" } else { "QR kod.png" });
             pictures::qr(&job.source)?.save(&file).map_err(err)?;
             file
         }
@@ -1389,6 +1547,17 @@ pub fn trash_entry(
     modified: u64,
     cache: &Path,
 ) -> Result<()> {
+    trash_entry_with(folder, path, size, modified, cache, crate::system::trash)
+}
+
+pub(crate) fn trash_entry_with(
+    folder: &Path,
+    path: &Path,
+    size: u64,
+    modified: u64,
+    cache: &Path,
+    recycle: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     if !in_library(folder, path)
         || !path.is_absolute()
         || !path.is_file()
@@ -1400,7 +1569,7 @@ pub fn trash_entry(
         return Err("Soubor se změnil nebo už není v knihovně. Obnov seznam.".into());
     }
     let thumb = thumbnail_path(path, cache)?;
-    crate::system::trash(path)?;
+    recycle(path)?;
     if thumb.is_file() {
         let _ = fs::remove_file(thumb);
     }

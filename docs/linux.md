@@ -27,8 +27,7 @@ cargo build --release --bin quant-linux
 ./target/release/quant-linux
 ```
 
-Always name the binary: a plain `cargo build` also tries to build the Windows
-application.
+Name `quant-linux` to build just the Linux application and keep the path used by the packaging scripts.
 
 ### AppImage
 

@@ -1,5 +1,7 @@
 use crate::engine::err;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_os = "macos"))]
+use std::path::PathBuf;
 
 #[cfg(windows)]
 mod platform {
@@ -281,7 +283,58 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::*;
+    use crate::engine::Result;
+    use std::{ffi::CString, os::unix::ffi::OsStrExt, process::Command};
+
+    pub fn explore(path: &Path, select: bool) -> Result<()> {
+        if !path.is_absolute() {
+            return Err("folder".into());
+        }
+        let mut open = Command::new("/usr/bin/open");
+        if select {
+            if !path.is_file() {
+                return Err("folder".into());
+            }
+            open.arg("-R");
+        } else if !path.is_file() {
+            std::fs::create_dir_all(path).map_err(err)?;
+        }
+        if open.arg(path).status().map_err(err)?.success() {
+            Ok(())
+        } else {
+            Err("folder".into())
+        }
+    }
+
+    pub fn trash(path: &Path) -> Result<()> {
+        if path.is_absolute()
+            && Command::new("/usr/bin/trash").arg(path).status().map_err(err)?.success()
+        {
+            Ok(())
+        } else {
+            Err("Could not move the file to the Trash.".into())
+        }
+    }
+
+    /// Ask APFS to check the destination and move the file atomically.
+    pub fn move_without_overwrite(from: &Path, to: &Path) -> Result<()> {
+        let from = CString::new(from.as_os_str().as_bytes()).map_err(err)?;
+        let to = CString::new(to.as_os_str().as_bytes()).map_err(err)?;
+        // SAFETY: both C strings live through the call and are NUL-terminated.
+        if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } == 0 {
+            Ok(())
+        } else if std::io::Error::last_os_error().kind() == std::io::ErrorKind::AlreadyExists {
+            Err("exists".into())
+        } else {
+            Err("renameFailed".into())
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 mod platform {
     use super::*;
     use crate::engine::Result;

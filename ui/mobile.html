@@ -7,8 +7,9 @@ header,.row{display:flex;align-items:center;gap:8px;justify-content:space-betwee
 button,textarea,#pad{font:inherit;border:1px solid #35353e;background:#1b1b22;color:white;border-radius:13px;width:100%;margin:6px 0;padding:13px}
 button{font-weight:600;touch-action:manipulation;cursor:pointer}header button{width:auto}button:active,.primary{background:#68eabe;color:#0c1a14}button:disabled{opacity:.55}
 #status{color:#afafbd;word-break:break-word}#code{font:bold 36px monospace;letter-spacing:6px}#pad{height:36vh;touch-action:none;user-select:none;display:grid;place-items:center;background:radial-gradient(#30303c 1px,transparent 1px) 0 0/14px 14px}
-video,img{object-fit:contain;max-height:54vh;width:100%;border-radius:12px;background:black}img:fullscreen{max-height:100vh}
+video,img,#videoDisplay{object-fit:contain;max-height:54vh;width:100%;border-radius:12px;background:black}img:fullscreen,#videoDisplay:fullscreen{max-height:100vh;height:100vh}
 textarea{resize:vertical;min-height:84px} [hidden]{display:none!important}
+#quality button{padding:12px 3px;font-size:15px;min-width:0}#camera{display:block;max-height:42svh}#quality{gap:6px}
 #keys{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
 #keys button{display:grid;place-items:center;min-height:96px;align-content:center;gap:8px;margin:0;padding:8px 3px;overflow-wrap:anywhere;font-size:14px}
 #keys span{font-size:24px;color:#67ebae}#keys button:active span{color:#111}
@@ -22,6 +23,11 @@ body:has(#deck:not([hidden])){background:radial-gradient(ellipse at 30% 0%,#1527
 #keys button:active{transform:scale(.94);background:#305149;color:white}
 #keys button:active span{color:white}
 #feedback{color:#78edc0;text-align:center;padding:12px}
+#speaker #listen{font-size:20px;padding:17px}
+#speaker p{color:#afafbd;line-height:1.45;margin:10px 0 18px}
+#speaker #toneResult{color:#78edc0}
+#pad{height:clamp(150px,36svh,460px);color:#e1e2ea;white-space:pre-line;text-align:center;line-height:1.55;-webkit-touch-callout:none;-webkit-user-select:none}
+#touchpad .row button{min-width:0;padding:13px 3px}
 @media(prefers-reduced-motion:reduce){#keys button{transition:none}}
 </style>
 <header><strong>✥ &nbsp;QUANT</strong><button id="end"></button></header>
@@ -32,9 +38,12 @@ body:has(#deck:not([hidden])){background:radial-gradient(ellipse at 30% 0%,#1527
 <section id="clipboard"><textarea readonly id="text" rows="6"></textarea><button class="primary" id="copy"></button>
 <textarea id="paste" maxlength="16000"></textarea><button id="send"></button></section>
 <section id="deck"><h2 id="profile"></h2><div id="keys"></div><p id="feedback" role="status"></p></section>
-<section id="speaker"><button class="primary" id="listen"></button></section>
-<section id="second"><img id="display" alt=""><button id="full"></button></section>
-<section id="media"><video autoplay muted playsinline id="camera"></video><div class="row" id="quality"><button data-size="640">360p</button><button data-size="960" class="primary">540p</button><button data-size="1280">720p</button></div><button class="primary" id="run"></button><button id="flip"></button></section>
+<section id="speaker">
+<button class="primary" id="listen"></button><p id="speakerHint"></p>
+<button id="testTone"></button><p id="toneResult" role="status"></p><p id="soundHelp"></p>
+</section>
+<section id="second"><img id="display" alt=""><canvas hidden id="videoDisplay"></canvas><button id="full"></button></section>
+<section id="media"><video autoplay muted playsinline id="camera"></video><div class="row" id="quality"><button data-size="0" class="primary">Auto</button><button data-size="640">360p</button><button data-size="960">540p</button><button data-size="1280">720p</button></div><button class="primary" id="run"></button><button id="flip"></button></section>
 </main><script>
 'use strict';
 const api='__API__',mode='__MODE__', el=id=>document.getElementById(id), t=(cs,en)=>document.documentElement.lang==='en'?en:cs;
@@ -42,19 +51,23 @@ const statusLine=s=>el('status').textContent=s;
 el('title').textContent=({deck:'QUANT Deck',portal:'QUANT Portal',speaker:'Wi-Fi Speaker',touchpad:'Remote Touchpad',clipboard:'Universal Clipboard',second:'Virtual Display',wificam:'Virtual Camera',wifimic:'Virtual Microphone'})[mode];
 el('end').textContent=t('Odpojit','Disconnect');
 const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
-let alive=true,stream,audio,processor,front=false,live=false,seqMedia=0,resolution=960;
+let alive=true,stream,audio,processor,front=false,live=false,seqMedia=0,resolution=0;
+let timer,padTimer,stopSending,attempt=0;
+const cancellation=()=>typeof AbortController==='function'?new AbortController():null;
+const mediaRead=cancellation();
 let browser='';
 if(location.pathname.startsWith('/open/'))try{
  browser=localStorage.getItem('quant-device')||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
  localStorage.setItem('quant-device',browser);
 }catch{}
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
-async function request(action,body,extra={}){
-  const res=await fetch(api+action,{method:'POST',headers:{'X-QUANT':id,...extra},body,cache:'no-store'});
+async function request(action,body,extra={},signal){
+  const res=await fetch(api+action,{method:'POST',headers:{'X-QUANT':id,...extra},body,signal,cache:'no-store'});
   if(!res.ok)throw Error(res.status);return res
 }
 function halt(){
-  live=false;
+  live=false;attempt++;
+  stopSending?.();stopSending=null;
   if(alive)statusLine(t('Pozastaveno','Paused'));
   if(stream)stream.getTracks().forEach(x=>x.stop());
   if(processor)processor.disconnect();if(audio)audio.close().catch(()=>{});
@@ -62,14 +75,23 @@ function halt(){
 }
 function end(){
   if(!alive)return;
-  alive=false;halt();el('main').hidden=true;el('end').disabled=true;el('code').textContent='';
-  el('text').value='';el('display').removeAttribute('src');statusLine(location.pathname.startsWith('/open/')?t('Odpojeno. Spusť párování v QUANT a obnov stránku.','Disconnected. Start pairing in QUANT and reload.'):t('Odpojeno. Vytvoř nový QR kód v QUANT.','Disconnected. Create a new code in QUANT.'));
+  alive=false;
+  mediaRead?.abort();
+  if(mode==='second'&&typeof stopMacMirror==='function')stopMacMirror();
+  clearInterval(timer);clearInterval(padTimer);clearTimeout(hold);clearInterval(repeat);
+  halt();el('main').hidden=true;el('end').disabled=true;el('code').textContent='';
+  el('text').value='';
+  const display=el('display');
+  if(display.src)URL.revokeObjectURL(display.src);
+  display.removeAttribute('src');
+  statusLine(location.pathname.startsWith('/open/')?t('Odpojeno. Spusť párování v QUANT a obnov stránku.','Disconnected. Start pairing in QUANT and reload.'):t('Odpojeno. Vytvoř nový QR kód v QUANT.','Disconnected. Create a new code in QUANT.'));
 }
 el('end').onclick=()=>{request('bye').catch(()=>{});end()};
 addEventListener('pagehide',()=>{if(alive)fetch(api+'bye',{method:'POST',headers:{'X-QUANT':id},keepalive:true}).catch(()=>{});end()});
 async function connect(){
   while(alive){
     const result=await (await request('pair',undefined,{'X-Device':browser})).text();
+    if(!alive)return;
     if(result==='ok')break;
     statusLine(t('Ověř tento kód na PC a povol připojení.','Match this code on your PC and allow the connection.'));
     el('code').textContent=result;await pause(800)
@@ -84,7 +106,7 @@ async function connect(){
     if(reusable)try{sessionStorage.setItem('quant-entry',JSON.stringify({path,entry:location.pathname}))}catch{}
     alive=false;location.replace(path);return
   }
-  const timer=setInterval(()=>{if(!alive)return clearInterval(timer);request('ping').catch(end)},3500);
+  timer=setInterval(()=>{if(!alive)return clearInterval(timer);request('ping').catch(end)},3500);
   if(mode==='deck'){
     let last='';
     while(alive){
@@ -111,14 +133,35 @@ async function connect(){
       await pause(document.hidden?1800:550)
     }
   }
+  if(mode==='second'&&typeof startMacMirror==='function'){
+    try{await startMacMirror()}catch{stopMacMirror()}
+  }
   let revision='';
   if(mode==='second'||mode==='clipboard')while(alive){
     if(document.hidden){await pause(300);continue}
-    const r=await request('get',undefined,{'X-Revision':revision});
-    if(r.status===204){await pause(mode==='second'?100:400);continue}
-    revision=r.headers.get('X-Revision')||'';
-    if(mode==='clipboard'){const text=await r.text();if(el('text').value!==text)el('text').value=text;await pause(400)}
-    else{if(r.status===200){const url=URL.createObjectURL(await r.blob()),img=el('display');URL.revokeObjectURL(img.src);img.src=url}await pause(100)}
+    const headers={'X-Revision':revision};
+    if(mode==='second')headers['X-Wait']='1';
+    const r=await request('get',undefined,headers,mediaRead?.signal);
+    if(!alive)return;
+    if(r.status===204){if(mode==='clipboard')await pause(400);continue}
+    const next=r.headers.get('X-Revision')||'';
+    if(mode==='clipboard'){
+      const text=await r.text();
+      if(!alive)return;
+      if(el('text').value!==text)el('text').value=text;
+      revision=next;await pause(400)
+    }else{
+      const frame=await r.blob();
+      if(!alive)return;
+      if(document.hidden)continue;
+      const img=el('display'),previous=img.src;
+      img.src=URL.createObjectURL(frame);
+      if(previous)URL.revokeObjectURL(previous);
+      revision=next;
+      // Do not fetch ahead of the decoder. The next request receives only
+      // the most recent revision when production outruns this phone.
+      if(img.decode)await img.decode().catch(()=>{});
+    }
   }
 }
 el('copy').textContent=t('Kopírovat v telefonu','Copy on phone');
@@ -127,22 +170,79 @@ el('send').textContent=t('Do schránky PC','Send to PC clipboard');
 el('paste').placeholder=t('Vlož text do tohoto pole','Paste text here');
 el('send').onclick=()=>request('put',el('paste').value).then(()=>{el('paste').value=''}).catch(end);
 el('full').textContent=t('Celá obrazovka','Full screen');
-el('full').onclick=()=>{const img=el('display');if(img.requestFullscreen)img.requestFullscreen();else img.style='position:fixed;inset:0;height:100%;max-height:100%;z-index:5'};
-el('display').onclick=()=>el('display').removeAttribute('style');
-let seq=Promise.resolve(),dx=0,dy=0,start,x,y,dist,moving=false;
-function input(k,extra={}){seq=seq.then(()=>{if(alive)return request('put',JSON.stringify({k,...extra}))}).catch(end);return seq}
+el('full').onclick=()=>{
+  const canvas=el('videoDisplay'),view=canvas.hidden?el('display'):canvas;
+  const expand=()=>{view.style.cssText='position:fixed;inset:0;height:100%;max-height:100%;z-index:5'};
+  if(view.requestFullscreen)view.requestFullscreen().catch(expand);else expand()
+};
+for(const view of [el('display'),el('videoDisplay')])view.onclick=()=>view.removeAttribute('style');
+let seq=Promise.resolve(),dx=0,dy=0,start,x,y,swiping=false,moving=false,pointer=null;
+function queueInput(k,extra={}){seq=seq.then(()=>{if(alive)return request('put',JSON.stringify({k,...extra}))}).catch(end);return seq}
+function flushMotion(){
+  const mx=Math.round(dx),my=Math.round(dy);
+  if(!alive||!(mx||my))return seq;
+  // Carry fractional CSS pixels between ticks. Split a fast swipe along
+  // its original path so each delta fits the Mac's 300-point limit.
+  dx-=mx;dy-=my;
+  const steps=Math.ceil(Math.max(Math.abs(mx),Math.abs(my))/300);
+  let px=0,py=0;
+  for(let i=1;i<=steps;i++){
+    const tx=Math.round(mx*i/steps),ty=Math.round(my*i/steps);
+    queueInput('move',{x:tx-px,y:ty-py});px=tx;py=ty
+  }
+  return seq
+}
+function input(k,extra){flushMotion();return queueInput(k,extra)}
 const pad=el('pad');
-pad.onpointerdown=e=>{pad.setPointerCapture(e.pointerId);start=Date.now();x=e.clientX;y=e.clientY;dist=0};
-pad.onpointermove=e=>{if(!pad.hasPointerCapture(e.pointerId))return;dist+=Math.abs(e.clientX-x)+Math.abs(e.clientY-y);dx+=2*(e.clientX-x);dy+=2*(e.clientY-y);x=e.clientX;y=e.clientY};
-if(mode==='touchpad')setInterval(()=>{if(!alive||moving||!(dx||dy))return;moving=true;input('move',{x:Math.round(dx),y:Math.round(dy)}).finally(()=>moving=false);dx=dy=0},20);
-pad.onpointerup=()=>{if(dist<7)input(Date.now()-start>500?'right':'left')};
-for(const b of document.querySelectorAll('[data-k]'))b.onclick=()=>input(b.dataset.k);
+if(mode==='touchpad'){
+  pad.textContent=t('Tažením pohybuj kurzorem\nKlepnutím klikni · Podržením klikni pravým',
+                    'Swipe to move\nTap to click · Hold for right-click');
+  pad.oncontextmenu=e=>e.preventDefault();
+}
+pad.onpointerdown=e=>{
+  if(pointer!==null||!alive)return;
+  // If capture is unavailable, still accept gestures inside the pad and
+  // cancel on exit. Never turn a lost gesture into a click.
+  try{pad.setPointerCapture?.(e.pointerId)}catch{}
+  pointer=e.pointerId;start=Date.now();x=e.clientX;y=e.clientY;swiping=false
+};
+pad.onpointermove=e=>{
+  if(pointer!==e.pointerId)return;
+  // Keep the tap anchored until a swipe starts, then include its full travel.
+  if(!swiping&&Math.abs(e.clientX-x)+Math.abs(e.clientY-y)<7)return;
+  swiping=true;
+  dx+=2*(e.clientX-x);dy+=2*(e.clientY-y);x=e.clientX;y=e.clientY
+};
+if(mode==='touchpad')padTimer=setInterval(()=>{
+  if(!alive||moving||!(Math.round(dx)||Math.round(dy)))return;
+  moving=true;flushMotion().finally(()=>moving=false)
+},20);
+pad.onpointerup=e=>{
+  if(pointer!==e.pointerId)return;
+  pad.onpointermove(e);pointer=null;
+  if(swiping)flushMotion();else input(Date.now()-start>500?'right':'left')
+};
+pad.onpointercancel=pad.onlostpointercapture=e=>{
+  if(pointer===e.pointerId){pointer=null;dx=dy=0}
+};
+pad.onpointerleave=e=>{
+  if(pointer===e.pointerId&&!pad.hasPointerCapture?.(pointer))pad.onpointercancel(e)
+};
+for(const b of document.querySelectorAll('[data-k]')){
+  const k=b.dataset.k;
+  if(k==='left')b.textContent=t('Levé','Left');
+  if(k==='right')b.textContent=t('Pravé','Right');
+  if(k==='up'||k==='down')b.setAttribute?.('aria-label',k==='up'?t('Posuň nahoru','Scroll up'):t('Posuň dolů','Scroll down'));
+  b.onclick=()=>input(k)
+}
 el('type').placeholder=t('Text pro aktivní okno na PC','Text for the active PC window');
 el('type').onkeydown=e=>{if(e.key==='Backspace'&&!el('type').value){e.preventDefault();input('erase')}};
 el('erase').title=t('Smazat na PC','Backspace on PC');
 let repeat,hold;
 el('erase').style.touchAction='none';
 el('erase').onpointerdown=e=>{
+  if(!alive)return;
+  clearTimeout(hold);clearInterval(repeat);
   el('erase').setPointerCapture(e.pointerId);
   hold=setTimeout(()=>{repeat=setInterval(()=>input('erase'),100)},430)
 };
@@ -150,32 +250,189 @@ el('erase').onlostpointercapture=()=>{clearTimeout(hold);clearInterval(repeat)};
 el('erase').oncontextmenu=e=>e.preventDefault();
 el('typeSend').textContent=t('Napsat na PC','Type on PC');
 el('typeSend').onclick=()=>{input('text',{text:el('type').value});el('type').value=''};
-el('listen').textContent=t('Přehrát','Play');
-el('listen').onclick=async()=>{
-  if(audio){halt();el('listen').textContent=t('Přehrát','Play');return}
-  try{
-    const ac=audio=new AudioContext();await ac.resume();let next=0;
-    el('listen').textContent='Stop';
-    while(alive&&audio===ac){
-      const res=await request('get');
-      if(res.status===200){
-        const samples=new Int16Array(await res.arrayBuffer());
-        if(audio!==ac)return;
-        if(samples.length&&next<ac.currentTime+.28){
-          const buffer=ac.createBuffer(2,samples.length/2,48000);
-          for(let ch=0;ch<2;ch++){
-            const data=buffer.getChannelData(ch);
-            for(let i=0;i<data.length;i++)data[i]=samples[2*i+ch]/32768;
-          }
-          const node=ac.createBufferSource();node.buffer=buffer;node.connect(ac.destination);
-          if(next<ac.currentTime)next=ac.currentTime+.09;
-          node.start(next);next+=buffer.duration;
-        }
-      }
-      await pause(22)
+if(mode==='speaker'){
+  const listen=el('listen'),test=el('testTone'),result=el('toneResult'),play=t('Přehrát','Play');
+  el('status').setAttribute?.('role','status');
+  listen.textContent=play;
+  test.textContent=t('Vyzkoušet zvuk telefonu','Test phone sound');
+  el('speakerHint').textContent=t('Spusť zvuk na PC a nech tuto stránku otevřenou.','Play audio on your PC and keep this page open.');
+  el('soundHelp').textContent=t('Neslyšíš ani testovací tón? Zkontroluj hlasitost médií, tichý režim a výstup zvuku (Bluetooth nebo AirPlay).','Can’t hear the test tone? Check media volume, silent mode and the selected output (Bluetooth or AirPlay).');
+  const messages={
+    starting:t('Spouštím přehrávání…','Starting playback…'),
+    waiting:t('Čekám na zvuková data z PC. Zkontroluj sdílení zvuku v QUANT.','Waiting for audio data from your PC. Check audio sharing in QUANT.'),
+    silent:t('Z PC přichází ticho. Spusť zvuk a zkontroluj hlasitost aplikace.','Your PC is sending silence. Play audio and check the app volume.'),
+    playing:t('Přehrávám zvuk z PC.','Playing audio from your PC.'),
+    interrupted:t('Přehrávání bylo přerušeno. Klepni na Přehrát.','Playback interrupted. Tap Play to resume.'),
+    failed:t('Přehrávání selhalo. Zkus znovu klepnout na Přehrát.','Could not play audio. Tap Play to retry.'),
+    stopped:t('Přehrávání zastaveno.','Playback stopped.')
+  };
+  let reportSeq=0,lastState='',lastReport=0,reportRead,stopReceiver,toneTimer;
+  mediaRead?.signal.addEventListener('abort',()=>reportRead?.abort());
+  function show(state,peak=0,bufferMs=0){
+    const changed=state!==lastState,now=Date.now();
+    if(changed||el('status').textContent!==messages[state])statusLine(messages[state]);
+    lastState=state;
+    // Only the Mac bridge opts into diagnostics. Never block audio on a report.
+    if('__SPEAKER_STATUS__'!=='1'||(!changed&&now-lastReport<1000)||reportSeq>=2147483647)return;
+    lastReport=now;
+    reportRead?.abort();reportRead=cancellation();
+    request('speaker',JSON.stringify({state,peak,bufferMs,seq:++reportSeq}),{},reportRead?.signal).catch(()=>{});
+    return true
+  }
+  function openOutput(){
+    // iOS may treat Web Audio as ambient sound and mute it with the ringer.
+    // Request media playback inside the tap, before creating the context.
+    let session,previous;
+    try{
+      session=navigator.audioSession;
+      if(session){previous=session.type;session.type='playback'}
+    }catch{}
+    stopSending=()=>{
+      stopReceiver?.();stopReceiver=null;
+      if(test.disabled)result.textContent='';
+      clearTimeout(toneTimer);test.disabled=listen.disabled=false;listen.textContent=play;
+      try{if(session&&session.type==='playback')session.type=previous}catch{}
+    };
+    const Context=typeof AudioContext==='function'?AudioContext:webkitAudioContext;
+    return audio=new Context()
+  }
+  function finish(state){halt();show(state)}
+  test.onclick=()=>{
+    if(!alive||test.disabled)return;
+    const standalone=!audio,previous=el('status').textContent;
+    let ac,node,done=false;
+    function complete(ok){
+      if(done||!alive||(ac&&audio!==ac))return;
+      done=true;clearTimeout(toneTimer);test.disabled=false;
+      if(!ok)node?.disconnect();
+      if(standalone){halt();statusLine(previous)}
+      result.textContent=ok?t('Testovací tón v telefonu skončil.','Phone test tone finished.'):t('Telefon nemohl přehrát testovací tón.','The phone could not play the test tone.')
     }
-  }catch{end()}
-};
+    try{
+      ac=audio||openOutput();
+      if(standalone)listen.disabled=true;
+      test.disabled=true;result.textContent=t('Testuji zvuk telefonu…','Testing phone sound…');
+      toneTimer=setTimeout(()=>complete(false),2000);
+      ac.resume().catch(()=>complete(false));
+      // A local, opt-in 350 ms sine with short fades. No microphone or upload.
+      const tone=ac.createBuffer(1,16800,48000),data=tone.getChannelData(0);
+      for(let i=0;i<data.length;i++)data[i]=.16*Math.sin(i*2*Math.PI*660/48000)*Math.min(1,i/960,(data.length-1-i)/960);
+      const start=ac.currentTime;
+      node=ac.createBufferSource();
+      node.buffer=tone;node.connect(ac.destination);node.onended=()=>complete(ac.currentTime>start);node.start()
+    }catch{complete(false)}
+  };
+  listen.onclick=async()=>{
+    if(!alive||listen.disabled)return;
+    if(audio){finish('stopped');return}
+    listen.textContent='Stop';result.textContent='';show('starting');
+    let ac;
+    try{
+      ac=openOutput();
+      const active=()=>alive&&audio===ac,queued=new Set();
+      let read=cancellation(),wake;
+      let next=0,first=Infinity,lastPacket=-Infinity,signal=Infinity,signalEnd=-Infinity,peak=0;
+      let ready=false,interrupted=false,waking,epoch=0,polling,clock=ac.currentTime,progress=Date.now();
+      function flush(){
+        ++epoch;
+        for(const node of queued)node.stop?.();
+        queued.clear();next=peak=0;first=signal=Infinity;lastPacket=signalEnd=-Infinity
+      }
+      function check(){
+        if(!active())return;
+        const now=Date.now(),time=ac.currentTime;
+        if(!ready){if(now-progress>=3000)finish('failed');return}
+        if(ac.state==='closed')return finish('failed');
+        if(ac.state&&ac.state!=='running'){
+          if(!interrupted){
+            interrupted=true;flush();read?.abort();polling=undefined;show('interrupted');
+            statusLine(t('Přehrávání přerušeno. Zkouším pokračovat…','Audio interrupted. Trying to resume…'))
+          }
+          if(document.hidden){waking=undefined;return}
+          if(waking===undefined){
+            waking=now;
+            ac.resume().catch(()=>{if(active()&&interrupted)finish('interrupted')})
+          }else if(now-waking>=2000)finish('interrupted');
+          return
+        }
+        if(interrupted){
+          interrupted=false;waking=undefined;progress=now;
+          read=cancellation();wake?.();wake=null;show('starting')
+        }
+        // Some WebKit interruptions leave state "running" but freeze the clock.
+        if(time>clock){clock=time;progress=now}
+        else if(now-progress>=2000)return finish('interrupted');
+        if(polling!==undefined&&now-polling>=4500)return finish('failed');
+        const buffered=Math.max(0,Math.round((next-time)*1000));
+        if(now-lastPacket>1000)show('waiting');
+        else if(time>signal&&time<signalEnd+.8){
+          if(show('playing',Math.round(100*peak/32768),buffered))peak=0
+        // Silence requires quiet PCM after the last signal, not a network gap.
+        }else if(time>first&&next>signalEnd)show('silent',0,buffered)
+      }
+      const watch=setInterval(check,250);
+      ac.onstatechange=check;
+      document.addEventListener?.('visibilitychange',check);
+      stopReceiver=()=>{
+        clearInterval(watch);read?.abort();wake?.();ac.onstatechange=null;
+        document.removeEventListener?.('visibilitychange',check);flush()
+      };
+      // Call resume synchronously in the gesture, before any network await.
+      const resume=ac.resume();
+      if(ac.state==='suspended'){
+        const prime=ac.createBufferSource();
+        prime.buffer=ac.createBuffer(1,1,48000);prime.connect(ac.destination);prime.start()
+      }
+      await resume;
+      if(!active())return;
+      ready=true;progress=Date.now();check();
+      let errors=0;
+      while(active()){
+        if(interrupted){await new Promise(resolve=>wake=resolve);continue}
+        // Backpressure instead of consuming and dropping entire PCM responses.
+        if(next-ac.currentTime>.16){await pause(25);continue}
+        const before=epoch;
+        let bytes;
+        try{
+          polling=Date.now();
+          const res=await request('get',undefined,{'X-Wait':'1'},read?.signal);
+          if(!active())return;
+          if(res.status===200)bytes=await res.arrayBuffer();
+          errors=0
+        }catch(e){
+          if(!active())return;
+          if(before!==epoch)continue;
+          if(++errors>=3)throw e;
+          await pause(180);continue
+        }finally{polling=undefined}
+        if(!active()||!bytes||before!==epoch)continue;
+        // 48 kHz stereo S16LE, at most 80 ms on Mac and 160 ms elsewhere.
+        if(!bytes.byteLength||bytes.byteLength%4||bytes.byteLength>30720)throw Error('PCM');
+        const samples=new DataView(bytes),frames=bytes.byteLength/4;
+        const buffer=ac.createBuffer(2,frames,48000);
+        let level=0;
+        for(let ch=0;ch<2;ch++){
+          const data=buffer.getChannelData(ch);
+          for(let i=0;i<frames;i++){
+            const value=samples.getInt16(i*4+ch*2,true);
+            data[i]=value/32768;level=Math.max(level,Math.abs(value))
+          }
+        }
+        const node=ac.createBufferSource();node.buffer=buffer;node.connect(ac.destination);
+        queued.add(node);node.onended=()=>queued.delete(node);
+        // After a gap, don't classify the new data until its first frame is due.
+        if(next<ac.currentTime+.005)first=next=ac.currentTime+.07;
+        node.start(next);
+        lastPacket=Date.now();
+        if(level>=32){
+          if(next>signalEnd+.8)signal=next;
+          signalEnd=next+buffer.duration;peak=Math.max(peak,level)
+        }
+        next+=buffer.duration
+      }
+    }catch{if(alive&&(!ac||audio===ac))finish('failed')}
+  }
+}
 const cam=mode==='wificam',video=el('camera');
 el('quality').hidden=video.hidden=el('flip').hidden=!cam;
 const reusable=location.pathname.startsWith('/open/');
@@ -184,63 +441,186 @@ function rememberCamera(){
 }
 if(cam&&reusable)try{
  const prefs=JSON.parse(localStorage.getItem('quant-camera')||'{}');
- if([640,960,1280].includes(prefs.resolution))resolution=prefs.resolution;
+ if([0,640,960,1280].includes(prefs.resolution))resolution=prefs.resolution;
  front=prefs.front===true;
  for(const x of document.querySelectorAll('[data-size]'))x.classList.toggle('primary',Number(x.dataset.size)===resolution);
 }catch{}
 for(const button of document.querySelectorAll('[data-size]'))button.onclick=()=>{
   resolution=Number(button.dataset.size);rememberCamera();
   for(const x of document.querySelectorAll('[data-size]'))x.classList.toggle('primary',x===button);
-  if(live){halt();begin()}
+  if(live){stopMedia();begin()}
 };el('flip').textContent=t('Otočit kameru','Flip camera');
-el('flip').onclick=()=>{front=!front;rememberCamera();if(live){halt();begin()}else statusLine(front?t('Přední','Front'):t('Zadní','Rear'))};
+el('flip').onclick=()=>{front=!front;rememberCamera();if(live){stopMedia();begin()}else statusLine(front?t('Přední','Front'):t('Zadní','Rear'))};
 el('run').textContent=t('Spustit','Start');
-el('run').onclick=()=>{if(live){halt();if(cam)request('clear',undefined,{'X-Sequence':String(++seqMedia)}).catch(end)}else begin()};
+function stopMedia(){
+  halt();
+  if(cam)request('clear',undefined,{'X-Sequence':String(++seqMedia)}).catch(end)
+}
+el('run').onclick=()=>live?stopMedia():begin();
+// Auto starts at 540p. Reduce the size of the next frame when encoding or
+// uploading takes too long. Reclaim detail more slowly once the link recovers.
+const cameraLevels=[[960,.73],[960,.55],[768,.52],[640,.49],[512,.50],[480,.45],[384,.42]];
+function startCamera(current){
+  const c=document.createElement('canvas'),g=c.getContext('2d',{alpha:false});
+  const running=()=>alive&&live&&stream===current;
+  const abort=cancellation();
+  let callback,raf,watchdog,lastCallback=performance.now(),healthy=0;
+  let encoding=false,pending=0,level=0,quality=.73,period=1000/30,due=0;
+  let frames=0,since=performance.now(),upload=0,changed=-Infinity,good=0;
+  let previous=-Infinity,probe,signature,compressed;
+  // Only the Mac bundle supplies this optional extension. Old or restricted
+  // browsers keep the independent-frame JPEG path, including during a call.
+  let jpegReason='';
+  if(typeof startVideoUpload==='function'){
+    if(typeof VideoEncoder!=='function'||typeof VideoFrame!=='function'||
+       typeof AbortController!=='function')jpegReason='api';
+    else try{
+      compressed=startVideoUpload({video,current,running,fallback(reason){
+        compressed=null;jpegReason=reason;
+        frames=upload=0;since=performance.now();
+        statusLine(t('Přepínám na JPEG…','Switching to JPEG…'))
+      }})
+    }catch{compressed=null;jpegReason='setup'}
+  }
+  const track=current.getVideoTracks?.()[0];
+  const stop=()=>{
+    if(!running())return;
+    stopMedia();
+    statusLine(t('Kamera byla zastavena.','Camera stopped. Tap Start to resume.'))
+  };
+  if(track)track.onended=stop;
+  stopSending=()=>{
+    if(track)track.onended=null;
+    clearTimeout(watchdog);
+    if(callback!=null)video.cancelVideoFrameCallback?.(callback);
+    if(raf!=null)cancelAnimationFrame(raf);
+    compressed?.stop();abort?.abort()
+  };
+  function adapt(sentLevel,delay,encode,now){
+    if(resolution||sentLevel!==level||now-changed<300)return;
+    if(delay>86||encode>35){
+      const step=delay>250?3:delay>145?2:1;
+      level=Math.min(cameraLevels.length-1,level+step);
+      changed=now;good=0;
+    }else if(delay<58&&encode<22){
+      if(!good)good=now;
+      if(level>0&&now-good>=2200){level--;changed=now;good=0}
+    }else good=0
+  }
+  // A slow video-clock callback can coexist with a genuinely moving
+  // picture. WebKit also batches totalVideoFrames. On the RAF path only,
+  // sample the image itself, so a 4 Hz sensor cannot look like 30 Hz.
+  function changedImage(){
+    if(!probe){
+      const samples=document.createElement('canvas');
+      samples.width=96;samples.height=54;
+      probe=samples.getContext('2d',{alpha:false,willReadFrequently:true})
+    }
+    if(!probe?.getImageData)return true;
+    probe.drawImage(video,0,0,96,54);
+    const pixels=new Uint32Array(probe.getImageData(0,0,96,54).data.buffer);
+    const different=!signature||pixels.some((v,i)=>v!==signature[i]);
+    if(different)signature=pixels;
+    return different
+  }
+  function draw(now,fresh){
+    if(!running()||encoding||pending>=2||!video.videoWidth||!video.videoHeight)return;
+    if(!fresh&&now+3<due)return;
+    due=now-due>period?now+period:due+period;
+    if(!fresh&&raf!=null&&!changedImage())return;
+    previous=now;
+    if(compressed){compressed.draw(now);return}
+    const sentLevel=level,[limit,q]=resolution?[resolution,quality]:cameraLevels[level];
+    const scale=Math.min(1,limit/Math.max(video.videoWidth,video.videoHeight));
+    const w=Math.max(1,Math.round(video.videoWidth*scale)),h=Math.max(1,Math.round(video.videoHeight*scale));
+    if(c.width!==w||c.height!==h){c.width=w;c.height=h}
+    const started=performance.now();
+    encoding=true;
+    g.drawImage(video,0,0,w,h);
+    c.toBlob(b=>{
+      encoding=false;
+      if(!running())return;
+      if(!b){stop();return}
+      if(b.size>630000){
+        if(!resolution)level=Math.min(cameraLevels.length-1,level+2);
+        else if(quality>.35)quality=Math.max(.35,quality-.12);
+        else{stop();statusLine(t('Zvol nižší rozlišení.','Choose a lower resolution.'))}
+        return
+      }
+      const sent=performance.now();
+      pending++;
+      const headers={'X-Sequence':String(++seqMedia)};
+      if(jpegReason)headers['X-Camera-Fallback']=jpegReason;
+      request('put',b,headers,abort?.signal).then(()=>{
+        if(!running())return;
+        const now=performance.now(),delay=now-sent,elapsed=now-since;
+        frames++;upload+=delay;
+        adapt(sentLevel,delay,sent-started,now);
+        if(elapsed>=1000){
+          const rate=Math.round(1000*frames/elapsed);
+          let message=(resolution?'JPEG · ':'Auto · JPEG · ')+w+' × '+h+' · '+rate+' fps · '+Math.round(upload/frames)+' ms';
+          if(resolution&&rate<18)message+=t(' · Zkus Auto',' · Try Auto');
+          statusLine(message);frames=0;upload=0;since=now
+        }
+      }).catch(()=>{if(running())end()}).finally(()=>pending--);
+    },'image/jpeg',q)
+  }
+  function fallback(now){
+    if(!running())return;
+    raf=requestAnimationFrame(fallback);
+    draw(now,false)
+  }
+  function watch(){
+    if(!running())return;
+    if(performance.now()-lastCallback>100&&raf==null)raf=requestAnimationFrame(fallback);
+    watchdog=setTimeout(watch,100)
+  }
+  function onFrame(now,metadata){
+    if(!running())return;
+    callback=video.requestVideoFrameCallback(onFrame);
+    const time=performance.now();
+    healthy=time-lastCallback<80?healthy+1:0;lastCallback=time;
+    if(raf!=null){
+      if(healthy<4)return;
+      cancelAnimationFrame(raf);raf=null
+    }
+    // A real callback identifies a new camera frame. In particular a 16 ms
+    // callback after a 50 ms one is valid on a 30 Hz source.
+    if(now-previous>=8)draw(now,!!metadata)
+  }
+  draw(performance.now(),true);
+  if(video.requestVideoFrameCallback){
+    callback=video.requestVideoFrameCallback(onFrame);
+    watchdog=setTimeout(watch,100)
+  }else raf=requestAnimationFrame(fallback)
+}
+
 async function begin(){
+  const ticket=++attempt;
   el('run').disabled=true;
   try{
     if(!navigator.mediaDevices?.getUserMedia)throw Error(t('Je nutné důvěryhodné HTTPS.','Trusted HTTPS required.'));
     if(!cam){audio=new AudioContext({sampleRate:48000});await audio.resume()}
-    const current=await navigator.mediaDevices.getUserMedia(cam?{video:{facingMode:front?'user':'environment',width:{ideal:resolution},height:{ideal:Math.round(resolution*9/16)},frameRate:{ideal:30,max:30}}}:{audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
-    if(!alive){current.getTracks().forEach(x=>x.stop());return}
+    if(!alive||ticket!==attempt)return;
+    const width=resolution||960;
+    const current=await navigator.mediaDevices.getUserMedia(cam?{video:{facingMode:front?'user':'environment',width:{ideal:width},height:{ideal:Math.round(width*9/16)},frameRate:{ideal:30,max:30}}}:{audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
+    if(!alive||ticket!==attempt){current.getTracks().forEach(x=>x.stop());return}
     stream=current;live=true;el('run').textContent='Stop';el('run').disabled=false;
     statusLine(t('Vysílám do PC','Streaming to PC'));
     if(cam){
       video.srcObject=stream;await video.play();
-      const c=document.createElement('canvas'),g=c.getContext('2d');
-      let pending=0,encoding=false,last=-100,frames=0,since=performance.now(),quality=.73;
-      const draw=(now)=>{
-        if(!alive||!live||stream!==current)return;
-        if(video.requestVideoFrameCallback)video.requestVideoFrameCallback(draw);else requestAnimationFrame(draw);
-        if(encoding||pending>=3||now-last<27||!video.videoWidth)return;
-        last=now;encoding=true;
-        const s=Math.min(1,resolution/Math.max(video.videoWidth,video.videoHeight));
-        const w=Math.round(video.videoWidth*s),h=Math.round(video.videoHeight*s);
-        if(c.width!==w||c.height!==h){c.width=w;c.height=h}
-        g.drawImage(video,0,0,w,h);
-        c.toBlob(b=>{
-          encoding=false;
-          if(!b||stream!==current||!live)return;
-          if(b.size>630000){quality=Math.max(.35,quality-.1);return}
-          pending++;
-          request('put',b,{'X-Sequence':String(++seqMedia)}).then(()=>{
-            if(stream!==current)return;
-            frames++;
-            const dt=performance.now()-since;
-            if(dt>=1000){statusLine(w+' × '+h+'  ·  '+Math.round(1000*frames/dt)+' FPS');frames=0;since=performance.now()}
-          }).catch(()=>{if(stream===current)end()}).finally(()=>pending--);
-        },'image/jpeg',quality)
-      };
-      draw(performance.now());
+      if(!live||stream!==current)return;
+      startCamera(current);
     }else{
-      const ac=audio,source=ac.createMediaStreamSource(stream),queue=[];
+      const ac=audio,source=ac.createMediaStreamSource(stream),queue=[],abort=cancellation();
+      stopSending=()=>{queue.length=0;abort?.abort()};
       let sending=false;
       async function flush(){
         if(sending)return;sending=true;
         try{
           while(queue.length&&stream===current&&live){
             const packets=queue.splice(0,4);
-            await request('put',new Blob(packets));
+            await request('put',new Blob(packets),{},abort?.signal);
           }
         }catch{if(stream===current)end()}finally{sending=false}
       }
@@ -248,7 +628,7 @@ async function begin(){
         if(!live||stream!==current)return;
         const step=ac.sampleRate/48000,p=new Int16Array(Math.round(a.length/step));
         for(let i=0;i<p.length;i++)p[i]=Math.max(-1,Math.min(1,a[Math.floor(i*step)]))*32767;
-        if(queue.length>=7)queue.shift();
+        if(queue.length>=4)queue.shift();
         queue.push(p.buffer);flush()
       }
       if(ac.audioWorklet){
@@ -267,8 +647,8 @@ async function begin(){
       }
       source.connect(processor);processor.connect(ac.destination)
     }
-  }catch(e){halt();statusLine(t('Přístup selhal · ','Access failed · ')+e.message)}
-  finally{el('run').disabled=false}
+  }catch(e){if(!alive||ticket!==attempt)return;halt();el('run').disabled=false;statusLine(t('Přístup selhal · ','Access failed · ')+e.message)}
+  finally{if(ticket===attempt)el('run').disabled=false}
 }
 connect().catch(end)
 </script></html>
