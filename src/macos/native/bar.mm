@@ -185,8 +185,9 @@ static void refresh(void) {
         NSData *data = [NSData dataWithBytesNoCopy:raw length:strlen(raw) freeWhenDone:YES];
         NSDictionary *next = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         dispatch_async(dispatch_get_main_queue(), ^{
-            // Not under a slider that is being dragged.
-            if (next && panel.isVisible && at == sent && !(NSEvent.pressedMouseButtons & 1)) show(next, false);
+            // Not under an open menu or a slider that is being dragged.
+            bool busy = NSEvent.pressedMouseButtons & 1 || [NSRunLoop.mainRunLoop.currentMode isEqual:NSEventTrackingRunLoopMode];
+            if (next && panel.isVisible && at == sent && !busy) show(next, false);
         });
     });
 }
@@ -586,6 +587,8 @@ static void prepare(const uint8_t *logo, int size) {
                                NSWindowCollectionBehaviorTransient;
     panel.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     panel.delegate = panel;
+    // A click in another app closes it, also when the panel does not have the keyboard.
+    [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown handler:^(NSEvent *) { hide(); }];
 }
 // A click on the icon. `item` is the NSStatusItem.
 extern "C" void qm_bar_toggle(void *item, const uint8_t *logo, int size, QmBarRead read, QmBarAct change) {

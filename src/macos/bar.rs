@@ -17,6 +17,7 @@ static OUT: Mutex<String> = Mutex::new(String::new());
 struct Look {
     en: bool,
     favs: HashSet<String>,
+    hidden: HashSet<String>,
     uses: HashMap<String, u32>,
     items: Vec<V>,
 }
@@ -37,7 +38,7 @@ pub fn configure(p: &Prefs) {
     look.en = p.en;
     look.favs = p.favs.clone();
     look.uses = p.look.uses.iter().map(|(id, n)| (id.clone(), *n)).collect();
-    look.items.retain(|t| !t["id"].as_str().is_some_and(|id| p.look.hidden.contains(id)));
+    look.hidden = p.look.hidden.iter().cloned().collect();
 }
 pub fn toggle() {
     *ERROR.lock().unwrap() = "";
@@ -69,7 +70,7 @@ fn icon(id: &str) -> String {
 fn tools(look: &Look, tab: usize) -> Vec<V> {
     let (.., category, groups) = TABS[tab];
     let id = |t: &V| t["id"].as_str().unwrap_or_default().to_owned();
-    let mut list: Vec<&V> = look.items.iter().collect();
+    let mut list: Vec<&V> = look.items.iter().filter(|t| !look.hidden.contains(&id(t))).collect();
     if tab == 2 {
         // Before the first star the tools that are used the most.
         let stars = !look.favs.is_empty();
@@ -339,6 +340,8 @@ mod tests {
         assert_eq!(ids(&look), [""]);
         look.uses = [("qr".into(), 1), ("mixer".into(), 5), ("gone".into(), 9)].into();
         assert_eq!(ids(&look), ["mixer", "qr"]);
+        look.hidden = ["mixer".into()].into();
+        assert_eq!(ids(&look), ["qr"]);
         look.favs = ["json".into()].into();
         assert_eq!(ids(&look), ["json"]);
     }
