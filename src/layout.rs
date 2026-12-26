@@ -112,6 +112,18 @@ pub fn set_accent(c: Option<[u8; 3]>) {
         SeqCst,
     );
 }
+/// The colour of the icon of a tool.
+pub fn tint(tool: &V, group: &str) -> Color32 {
+    match group {
+        "audio" => Color32::from_rgb(240, 185, 119),
+        "video" => Color32::from_rgb(133, 188, 255),
+        "utils" => DEFAULT_ACCENT,
+        "time" => Color32::from_rgb(114, 216, 224),
+        "text" => Color32::from_rgb(188, 178, 255),
+        _ if tool["category"] == "images" => Color32::from_rgb(218, 162, 241),
+        _ => Color32::from_rgb(252, 156, 165),
+    }
+}
 pub fn tr(en: bool, c: &'static str, e: &'static str) -> &'static str {
     if en { e } else { c }
 }
@@ -1471,15 +1483,7 @@ impl App {
                     } else {
                         t["group"].as_str().unwrap_or("")
                     };
-                    let tint = match group {
-                        "audio" => Color32::from_rgb(240, 185, 119),
-                        "video" => Color32::from_rgb(133, 188, 255),
-                        "utils" => DEFAULT_ACCENT,
-                        "time" => Color32::from_rgb(114, 216, 224),
-                        "text" => Color32::from_rgb(188, 178, 255),
-                        _ if t["category"] == "images" => Color32::from_rgb(218, 162, 241),
-                        _ => Color32::from_rgb(252, 156, 165),
-                    };
+                    let tint = tint(t, group);
                     if !small {
                         p.rect_filled(
                             Rect::from_center_size(rect.min + vec2(30., h / 2.), Vec2::splat(35.)),

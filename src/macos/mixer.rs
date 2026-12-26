@@ -15,7 +15,7 @@ const SOFTWARE_ONLY: Range = Range {
     step: 1.,
     db: 0.,
 };
-const GOLD: Color32 = Color32::from_rgb(255, 187, 94);
+pub(super) const GOLD: Color32 = Color32::from_rgb(255, 187, 94);
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Range {
     min: f32,

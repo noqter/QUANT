@@ -82,9 +82,10 @@ OCR, PDF pages and background removal use Vision and PDFKit and need nothing.
   app. It asks for the administrator password. The rule goes away with QUANT, also
   after a crash.
 - **App mixer**: process taps of Core Audio, volume per app above 100 % included.
-- **Menu bar panel**: a click on the icon opens a native panel with the mixer, an
-  output for each app, recording and all tools. It works while the window is
-  hidden. The right button opens the plain menu. `src/macos/bar.rs` describes the
+- **Menu bar panel**: a click on the icon opens a small QUANT window with the
+  mixer, an output for each app, recording and all tools. It is native, takes the
+  colours and the glass of the main window and works while that one is hidden. The
+  right button opens the plain menu. `src/macos/bar.rs` describes the
   page, `src/macos/native/bar.mm` draws it.
 - **QUANT Microphone**: a microphone other apps can choose, for the voice changer
   and for the phone as a microphone. It is a process tap too, so no driver is

@@ -1,6 +1,6 @@
 //! The panel under the menu bar icon: app mixer, recording and every tool. It works while the window is hidden.
 use super::*;
-use layout::tr;
+use layout::{MUTED, TEXT, tr};
 use quant::mac::{audio, bar as native};
 use std::sync::{LazyLock, OnceLock, atomic::AtomicUsize};
 
@@ -19,6 +19,8 @@ struct Look {
     favs: HashSet<String>,
     hidden: HashSet<String>,
     uses: HashMap<String, u32>,
+    /// Length of a clip.
+    seconds: usize,
     items: Vec<V>,
 }
 pub fn init(app: &AppHandle) {
@@ -37,6 +39,7 @@ pub fn configure(p: &Prefs) {
     }
     look.en = p.en;
     look.favs = p.favs.clone();
+    look.seconds = p.record.seconds;
     look.uses = p.look.uses.iter().map(|(id, n)| (id.clone(), *n)).collect();
     look.hidden = p.look.hidden.iter().cloned().collect();
 }
@@ -45,24 +48,30 @@ pub fn toggle() {
     native::toggle(include_bytes!("../../ui/macos/mark.png"), read, act)
 }
 
-/// SF Symbol, title, then the category and groups of the tools in the tab.
-type Tab = (&'static str, &'static str, &'static str, &'static str, &'static [&'static str]);
+/// Icon, title, what its button opens in the window, then the category and groups of the tools in it.
+type Tab = (&'static str, &'static str, &'static str, &'static str, &'static str, &'static [&'static str]);
 const TABS: [Tab; 9] = [
-    ("speaker.wave.2.fill", "Mixér hlasitosti", "Volume mixer", "", &[]),
-    ("record.circle", "Nahrávání a klipy", "Recording and clips", "", &[]),
-    ("star.fill", "Oblíbené", "Favorites", "", &[]),
-    ("arrow.down.circle", "Stahování", "Downloads", "online", &["video", "audio"]),
-    ("film", "Video", "Video", "media", &["video"]),
-    ("waveform", "Zvuk", "Audio", "media", &["audio"]),
-    ("photo", "Obrázky", "Images", "images", &["photo", "video"]),
-    ("wrench.and.screwdriver", "Nástroje", "Tools", "other", &["utils"]),
-    ("textformat", "Text a čas", "Text and time", "other", &["text", "time"]),
+    ("mixer", "Mixér", "Mixer", "mixer", "", &[]),
+    ("capture", "Nahrávání", "Recording", "capture", "", &[]),
+    ("favorites", "Oblíbené", "Favorites", "favorites", "", &[]),
+    ("download", "Stahování", "Downloads", "tools", "online", &["video", "audio"]),
+    ("ytvideo", "Video", "Video", "tools", "media", &["video"]),
+    ("audio", "Zvuk", "Audio", "tools", "media", &["audio"]),
+    ("image", "Obrázky", "Images", "tools", "images", &["photo", "video"]),
+    ("tools", "Nástroje", "Tools", "tools", "other", &["utils"]),
+    ("case", "Text a čas", "Text & time", "tools", "other", &["text", "time"]),
 ];
 
 fn icon(id: &str) -> String {
     static ICONS: LazyLock<HashMap<String, String>> =
         LazyLock::new(|| serde_json::from_str(include_str!("../../ui/icons.json")).unwrap());
-    let parts = ICONS.get(id).unwrap_or(&ICONS["tools"]).replace("currentColor", "#000");
+    let parts = match id {
+        // Only the panel has these.
+        "quit" => r#"<path d="M12 3v9M6.8 6.4a8 8 0 1 0 10.4 0"/>"#,
+        "more" => r#"<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="2.6"/>"#,
+        _ => ICONS.get(id).unwrap_or(&ICONS["tools"]),
+    }
+    .replace("currentColor", "#000");
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{parts}</svg>"##
     )
@@ -70,6 +79,16 @@ fn icon(id: &str) -> String {
 fn tools(look: &Look, tab: usize) -> Vec<V> {
     let (.., category, groups) = TABS[tab];
     let id = |t: &V| t["id"].as_str().unwrap_or_default().to_owned();
+    let row = |t: &V| {
+        let sound = t["category"] == "online" && id(t).ends_with("audio");
+        let group = if sound { "audio" } else { t["group"].as_str().unwrap_or_default() };
+        let key = match t["category"] == "online" {
+            true if sound => "ytaudio".into(),
+            true => "ytvideo".into(),
+            false => id(t),
+        };
+        json!({"k": "button", "id": t["id"], "title": t["title"], "sub": t["sub"], "icon": icon(&key), "tint": rgba(layout::tint(t, group))})
+    };
     let mut list: Vec<&V> = look.items.iter().filter(|t| !look.hidden.contains(&id(t))).collect();
     if tab == 2 {
         // Before the first star the tools that are used the most.
@@ -85,27 +104,32 @@ fn tools(look: &Look, tab: usize) -> Vec<V> {
     if list.is_empty() {
         return vec![json!({"k": "note", "title": tr(look.en, "Přidej nástroj hvězdičkou v QUANT.", "Star a tool in QUANT to see it here.")})];
     }
-    list.iter().map(|t| json!({"k": "button", "id": t["id"], "title": t["title"], "icon": icon(&id(t))})).collect()
+    list.into_iter().map(row).collect()
 }
-fn recording(en: bool, v: &capture::View, cover: bool) -> Vec<V> {
+fn recording(en: bool, v: &capture::View, cover: bool, seconds: usize, folder: &Path) -> Vec<V> {
     let t = |cs, e| tr(en, cs, e);
     let record = if v.recording {
-        format!("{} · {:02}:{:02}", t("Zastavit nahrávání", "Stop recording"), v.elapsed / 60, v.elapsed % 60)
+        format!("{} · {}", t("Ukončit záznam", "Stop recording"), overlay::elapsed(v.elapsed))
     } else {
-        t("Nahrávat", "Record").into()
+        t("Spustit záznam", "Start recording").into()
     };
-    let dot = if v.recording { "stop.circle.fill" } else { "record.circle" };
+    let last = if en { format!("The last {seconds} s") } else { format!("Posledních {seconds} s") };
+    let place = folder.strip_prefix(home()).map_or(folder.to_owned(), |p| Path::new("~").join(p));
     let mut rows = vec![
-        json!({"k": "button", "id": "record", "title": record, "icon": dot, "on": v.recording, "stay": true}),
-        json!({"k": "button", "id": "clip", "title": t("Uložit klip", "Save clip"), "icon": "scissors", "stay": true}),
-        json!({"k": "button", "id": "shot", "title": t("Snímek obrazovky", "Screenshot"), "icon": "camera.viewfinder"}),
-        json!({"k": "line"}),
-        json!({"k": "switch", "id": "replay", "title": t("Klipování", "Clipping"), "on": v.replay}),
+        json!({"k": "main", "id": "record", "title": record, "stay": true}),
+        json!({"k": "switch", "id": "replay", "title": t("Klipy", "Clips"), "on": v.replay}),
         json!({"k": "switch", "id": "cover", "title": t("Krytí obrazovky", "Anti screen share"), "on": cover}),
         json!({"k": "line"}),
-        json!({"k": "button", "id": "library", "title": t("Knihovna", "Library"), "icon": icon("library")}),
-        json!({"k": "button", "id": "folder", "title": t("Výsledky", "Output"), "icon": icon("folder")}),
     ];
+    for (id, key, title, sub, stay) in [
+        ("clip", "clipping", t("Uložit klip", "Save clip"), last, true),
+        ("shot", "screenshot", t("Snímek obrazovky", "Screenshot"), t("Vybrat oblast", "Select area").into(), false),
+        ("library", "library", t("Knihovna", "Library"), t("Klipy, nahrávky a snímky", "Clips, recordings and screenshots").into(), false),
+        ("folder", "folder", t("Výsledky", "Output"), place.to_string_lossy().into_owned(), false),
+    ] {
+        rows.push(json!({"k": "button", "id": id, "title": title, "sub": sub, "icon": icon(key),
+            "tint": rgba(layout::tint(&V::Null, "video")), "stay": stay}));
+    }
     if !v.error.is_empty() {
         rows.insert(0, json!({"k": "note", "title": record::message(en, &v.error), "bad": true}));
     }
@@ -145,26 +169,25 @@ impl Sound {
             rows.push(json!({"k": "note", "title": mixer::message(en, error), "bad": true}));
         }
         type Is = fn(&audio::Device) -> bool;
-        let parts: [(&str, &str, &str, Is, Is); 3] = [
-            ("out", "hifispeaker", t("Výstup", "Output"), |d| d.output, |d| d.default_output),
-            ("alert", "bell", t("Systémové zvuky", "Alert sounds"), |d| d.output, |d| d.default_alert),
-            ("mic", "mic", t("Mikrofon", "Microphone"), |d| d.input, |d| d.default_input),
+        let parts: [(&str, &str, Is, Is); 3] = [
+            ("out", t("Výstup", "Output"), |d| d.output, |d| d.default_output),
+            ("mic", t("Mikrofon", "Microphone"), |d| d.input, |d| d.default_input),
+            ("alert", t("Systémové zvuky", "Alert sounds"), |d| d.output, |d| d.default_alert),
         ];
-        for (id, symbol, title, fits, chosen) in parts {
+        for (id, title, fits, chosen) in parts {
             let choices: Vec<_> = self.devices.iter().filter(|d| fits(d)).map(|d| [&d.uid, &d.name]).collect();
             if choices.is_empty() {
                 continue;
             }
             let value = self.devices.iter().find(|d| chosen(d)).map(|d| &d.uid);
-            rows.push(json!({"k": "pick", "id": id, "icon": symbol, "title": title, "choices": choices, "value": value}));
+            rows.push(json!({"k": "pick", "id": id, "title": title, "choices": choices, "value": value}));
             let level = match id {
-                "out" => self.levels[0].map(|l| (l, "speaker.wave.2.fill", "speaker.slash.fill")),
-                "mic" => self.levels[1].map(|l| (l, "mic.fill", "mic.slash.fill")),
+                "out" => self.levels[0],
+                "mic" => self.levels[1],
                 _ => None,
             };
-            if let Some(((value, muted), on, off)) = level {
-                rows.push(json!({"k": "level", "id": id, "title": title, "value": value, "icon": on, "off": off,
-                    "muted": muted == Some(true), "fixed": muted.is_none()}));
+            if let Some((value, muted)) = level {
+                rows.push(json!({"k": "level", "id": id, "title": title, "value": value, "muted": muted == Some(true), "fixed": muted.is_none()}));
             }
         }
         rows.push(json!({"k": "line"}));
@@ -182,9 +205,51 @@ impl Sound {
     }
 }
 
-fn page(tab: usize, look: &Look, rows: Vec<V>) -> V {
+fn rgba(c: Color32) -> [u8; 4] {
+    c.to_srgba_unmultiplied()
+}
+/// The current look of the window, liquid glass included.
+fn colors() -> V {
+    let rgb = Color32::from_rgb;
+    let glass = layout::glass();
+    json!({
+        "bg0": rgba(layout::BG),
+        "bg": rgba(layout::bg()),
+        "side": rgba(if glass { layout::glass_side() } else { rgb(16, 16, 19) }),
+        "field": rgba(layout::field_bg()),
+        "raised": rgba(layout::raised()),
+        "line": rgba(layout::edge()),
+        "rule": rgba(if glass { layout::edge() } else { rgb(30, 30, 35) }),
+        "text": rgba(TEXT),
+        "muted": rgba(MUTED),
+        "accent": rgba(layout::green()),
+        "red": rgba(layout::RED),
+        "gold": rgba(mixer::GOLD),
+        "off": rgba(rgb(65, 65, 73)),
+        "rail": rgba(rgb(55, 56, 65)),
+        "farrail": rgba(rgb(35, 35, 41)),
+        "goldrail": rgba(rgb(78, 56, 32)),
+    })
+}
+/// The same status as in the sidebar of the window: its colour and text.
+fn status(look: &Look, v: &capture::View) -> Option<(&'static str, String)> {
     let t = |cs, e| tr(look.en, cs, e);
-    let [r, g, b, _] = layout::green().to_array();
+    Some(if v.recording {
+        ("red", format!("REC  {}", overlay::elapsed(v.elapsed)))
+    } else if v.saving > 0 {
+        ("accent", t("Ukládám…", "Saving…").into())
+    } else if !v.replay {
+        return None;
+    } else if v.sleeping {
+        ("accent", t("Klipy · čekám", "Clips · idle").into())
+    } else if !v.ready {
+        ("accent", t("Klipy · start", "Clips · starting").into())
+    } else {
+        ("accent", format!("{} · {} s", t("Klipy", "Clips"), look.seconds))
+    })
+}
+fn page(tab: usize, look: &Look, rows: Vec<V>, state: Option<(&str, String)>) -> V {
+    let t = |cs, e| tr(look.en, cs, e);
     let heading = if tab == 2 && look.favs.is_empty() && !look.uses.is_empty() {
         t("Nejpoužívanější", "Most used")
     } else {
@@ -192,20 +257,26 @@ fn page(tab: usize, look: &Look, rows: Vec<V>) -> V {
     };
     json!({
         "tab": tab,
-        "tabs": TABS.map(|(symbol, cs, en, ..)| [symbol, t(cs, en)]),
+        "tabs": TABS.map(|(id, cs, en, ..)| [icon(id), t(cs, en).into()]),
         "heading": heading,
         "rows": rows,
-        "accent": [r, g, b],
+        "state": state,
+        "colors": colors(),
+        "glass": layout::glass(),
+        "shade": glass::TINT,
+        "open": [TABS[tab].3, &icon("open"), t("Otevřít v okně QUANT", "Open in the QUANT window")],
+        "more": icon("more"),
         "foot": [
-            ["show", "macwindow", t("Otevřít", "Open")],
-            ["settings", "gearshape", t("Nastavení", "Settings")],
-            ["quit", "power", t("Ukončit", "Quit")],
+            ["settings", &icon("settings"), t("Nastavení", "Settings")],
+            ["quit", &icon("quit"), t("Ukončit", "Quit")],
         ],
         "words": {
             "mute": t("Ztlumit", "Mute"),
-            "unmute": t("Zapnout zvuk", "Unmute"),
+            "unmute": t("Zapnout", "Unmute"),
             "more": t("Další možnosti", "More options"),
             "route": t("Výstup", "Output"),
+            "full": t("Vrátit na 100 %", "Reset to 100 %"),
+            "twice": t("Bílá čárka značí 100 %. Dvojklik vrátí 100 %.", "The white mark is 100 %. Double-click resets to 100 %."),
             "reset": t("Vrátit na 100 % a výchozí výstup", "Reset to 100 % and the default output"),
             "front": t("Přejít do aplikace", "Go to the app"),
         },
@@ -215,13 +286,15 @@ fn read() -> String {
     let tab = TAB.load(SeqCst);
     // Core Audio may take a while, so the preferences are not locked meanwhile.
     let sound = if tab == 0 { Sound::read() } else { Default::default() };
+    let Some(app) = APP.get() else { return String::new() };
+    let view = app.hub.view();
     let look = LOOK.lock().unwrap();
     let rows = match tab {
         0 => sound.rows(look.en, *ERROR.lock().unwrap()),
-        1 => APP.get().map(|a| recording(look.en, &a.hub.view(), cover::active())).unwrap_or_default(),
+        1 => recording(look.en, &view, cover::active(), look.seconds, &app.folder.lock().unwrap()),
         _ => tools(&look, tab),
     };
-    page(tab, &look, rows).to_string()
+    page(tab, &look, rows, status(&look, &view)).to_string()
 }
 
 /// What was done with a row. Presses come on the main thread, the rest from the queue of the panel.
@@ -350,7 +423,7 @@ mod tests {
         let mut sound = sample();
         let rows = sound.rows(true, "");
         let kinds: Vec<_> = rows.iter().map(|r| r["k"].as_str().unwrap()).collect();
-        assert_eq!(kinds, ["pick", "level", "pick", "pick", "level", "line", "app", "app", "app", "app"]);
+        assert_eq!(kinds, ["pick", "level", "pick", "level", "pick", "line", "app", "app", "app", "app"]);
         assert_eq!(rows[6]["choices"], json!([["", "Default"], ["AirPods Pro", "AirPods Pro"]]));
         // HDMI has no volume, and a Mac mini has no microphone.
         sound.levels = [None, None];
