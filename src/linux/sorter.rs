@@ -1055,6 +1055,39 @@ fn family(en: bool) -> Rule {
     )
 }
 
+fn assign_folder(items: &mut [Item], filter: &str, folder: &str) {
+    let folder = folder.replace('\\', "/");
+    let filter = filter.trim().to_lowercase();
+    for item in items
+        .iter_mut()
+        .filter(|item| item.name.to_lowercase().contains(&filter))
+    {
+        item.folder = folder.clone();
+        item.selected = true;
+    }
+}
+
+fn review_targets(rules: &[Rule], items: &[Item], en: bool) -> Vec<(String, String)> {
+    let mut targets: Vec<(String, String)> =
+        vec![(String::new(), tr(en, "Ponechat", "Keep here").to_owned())];
+    for r in rules.iter().filter(|r| r.enabled && !r.ignore) {
+        let folder = r.folder.replace('\\', "/");
+        if !targets.iter().any(|(s, _)| s == &folder) {
+            targets.push((folder.clone(), folder));
+        }
+    }
+    for i in items {
+        let folder = i.folder.replace('\\', "/");
+        if !folder.is_empty() && !targets.iter().any(|(s, _)| s == &folder) {
+            targets.push((folder.clone(), folder));
+        }
+        if targets.len() > 128 {
+            break;
+        }
+    }
+    targets
+}
+
 fn review_items(ui: &mut Ui, p: &mut Panel, rules: &[Rule], en: bool) {
     let t = |a: &'static str, b: &'static str| tr(en, a, b);
     ui.horizontal(|ui| {
@@ -1096,16 +1129,7 @@ fn review_items(ui: &mut Ui, p: &mut Panel, rules: &[Rule], en: bool) {
                     .add_enabled(valid(&p.bulk), Button::new(t("Přiřadit", "Assign")))
                     .clicked()
                 {
-                    let bulk = p.bulk.clone();
-                    let filter = p.filter.trim().to_lowercase();
-                    for i in p
-                        .items
-                        .iter_mut()
-                        .filter(|i| i.name.to_lowercase().contains(&filter))
-                    {
-                        i.folder = bulk.clone();
-                        i.selected = true;
-                    }
+                    assign_folder(&mut p.items, &p.filter, &p.bulk);
                 }
             });
             ui.label(
@@ -1118,21 +1142,7 @@ fn review_items(ui: &mut Ui, p: &mut Panel, rules: &[Rule], en: bool) {
             );
         },
     );
-    let mut targets: Vec<(String, String)> =
-        vec![(String::new(), t("Ponechat", "Keep here").to_owned())];
-    for r in rules.iter().filter(|r| r.enabled && !r.ignore) {
-        if !targets.iter().any(|(s, _)| s == &r.folder) {
-            targets.push((r.folder.clone(), r.folder.clone()));
-        }
-    }
-    for i in &p.items {
-        if !i.folder.is_empty() && !targets.iter().any(|(s, _)| s == &i.folder) {
-            targets.push((i.folder.clone(), i.folder.clone()));
-        }
-        if targets.len() > 128 {
-            break;
-        }
-    }
+    let targets = review_targets(rules, &p.items, en);
     let query = p.filter.trim().to_lowercase();
     let matching: Vec<usize> = p
         .items
@@ -1451,6 +1461,155 @@ mod tests {
         assert!(!root.join("Photos").exists());
         assert!(root.join("Unrelated").is_dir());
         assert!(History::load(&journal).unwrap().batches.is_empty());
+    }
+
+    #[test]
+    fn custom_folder_with_backslashes_moves_and_undoes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Desk");
+        let journal = tmp.path().join("history.json");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("sample.txt"), "sample").unwrap();
+        fs::write(root.join("keep.txt"), "keep").unwrap();
+        let (mut files, _) = scan(&root, &[]).unwrap();
+        let folder = r"Photos\Family";
+        assert!(valid(folder));
+        assign_folder(&mut files, "sample", folder);
+
+        let moved = History::run(&journal, Some(Batch::from_items(&root, &files))).unwrap();
+        assert_eq!(moved.success, 1, "{:?}", moved.failed);
+        assert_eq!(
+            fs::read(root.join("Photos/Family/sample.txt")).unwrap(),
+            b"sample"
+        );
+        assert!(root.join("keep.txt").is_file());
+        assert_eq!(History::run(&journal, None).unwrap().success, 1);
+        assert_eq!(fs::read(root.join("sample.txt")).unwrap(), b"sample");
+        assert!(!root.join("Photos").exists());
+    }
+
+    #[test]
+    fn saved_rule_target_with_backslashes_moves_and_undoes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Desk");
+        let journal = tmp.path().join("history.json");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("sample.txt"), "sample").unwrap();
+        fs::write(root.join("keep.txt"), "keep").unwrap();
+        let mut config = Config::default();
+        config.profile = "Test".into();
+        config.profiles.insert(
+            config.profile.clone(),
+            vec![
+                Rule::new(r"Photos\Family", "jpg", ""),
+                Rule::new("Photos/Family", "png", ""),
+                Rule::new(r"Photos\..\Other", "png", ""),
+            ],
+        );
+        let saved = serde_json::to_vec(&config).unwrap();
+        let restored: Config = serde_json::from_slice(&saved).unwrap();
+        let rules = &restored.profiles[&restored.profile];
+        let (mut files, _) = scan(&root, rules).unwrap();
+        let targets = review_targets(rules, &files, true);
+
+        // As in the target ComboBox, copy the selected key and validate it.
+        let item = files.iter_mut().find(|i| i.name == "sample.txt").unwrap();
+        item.folder = targets[1].0.clone();
+        item.selected = valid(&item.folder);
+        let preview = root.join(&item.folder).join(&item.name);
+        let batch = Batch::from_items(&root, &files);
+        let moved = History::run(&journal, Some(batch)).unwrap();
+        assert_eq!(moved.success, 1, "{:?}", moved.failed);
+        assert_eq!(preview, root.join("Photos/Family/sample.txt"));
+        assert_eq!(fs::read(preview).unwrap(), b"sample");
+        assert_eq!(fs::read(root.join("keep.txt")).unwrap(), b"keep");
+        assert_eq!(
+            History::load(&journal).unwrap().batches[0].moves[0].folder,
+            "Photos/Family"
+        );
+        assert_eq!(History::run(&journal, None).unwrap().success, 1);
+        assert_eq!(fs::read(root.join("sample.txt")).unwrap(), b"sample");
+        assert!(!root.join("Photos").exists());
+
+        assert_eq!(serde_json::to_vec(&restored).unwrap(), saved);
+        assert_eq!(
+            targets,
+            [
+                (String::new(), "Keep here".into()),
+                ("Photos/Family".into(), "Photos/Family".into()),
+                ("Photos/../Other".into(), "Photos/../Other".into()),
+            ]
+        );
+        let item = files.iter_mut().find(|i| i.name == "sample.txt").unwrap();
+        item.folder = targets[2].0.clone();
+        item.selected = valid(&item.folder);
+        assert!(!item.selected);
+        assert!(Batch::from_items(&root, &files).moves.is_empty());
+    }
+
+    #[test]
+    fn review_targets_preserve_order_guards_and_existing_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Desk");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("sample.txt"), "sample").unwrap();
+        let mut rules = vec![
+            Rule::new("First", "jpg", ""),
+            Rule::new(r"Second\Nested", "jpg", ""),
+            Rule::new("Second/Nested", "jpg", ""),
+            Rule::new("Disabled", "jpg", ""),
+            Rule::new("Ignored", "jpg", ""),
+        ];
+        rules[3].enabled = false;
+        rules[4].ignore = true;
+        let invalid = [
+            r"\Absolute",
+            r"Bad\\Nested",
+            r"Bad\..",
+            r"C:\Drive",
+            r"Bad\NUL",
+        ];
+        for folder in invalid {
+            rules.push(Rule::new(folder, "jpg", ""));
+        }
+        let (mut files, _) = scan(&root, &rules).unwrap();
+        // Existing plan state is not mutated when building the list of new choices.
+        files[0].folder = r"Custom\Nested".into();
+        let targets = review_targets(&rules, &files, true);
+        let keys: Vec<_> = targets.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "",
+                "First",
+                "Second/Nested",
+                "/Absolute",
+                "Bad//Nested",
+                "Bad/..",
+                "C:/Drive",
+                "Bad/NUL",
+                "Custom/Nested",
+            ]
+        );
+        assert_eq!(files[0].folder, r"Custom\Nested");
+        assert!(!files[0].selected);
+        for (folder, key) in invalid.iter().zip(&keys[3..8]) {
+            assert!(!valid(folder));
+            assert!(!valid(key));
+        }
+
+        // Existing journal entries retain the exact stored destination interpretation.
+        let operation = Operation {
+            name: "sample.txt".into(),
+            folder: r"Custom\Nested".into(),
+            stamp: files[0].stamp.clone(),
+        };
+        let restored: Operation =
+            serde_json::from_slice(&serde_json::to_vec(&operation).unwrap()).unwrap();
+        assert_eq!(
+            restored.paths(&root).unwrap().1,
+            root.join(r"Custom\Nested").join("sample.txt")
+        );
     }
 
     #[test]
