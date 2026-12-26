@@ -205,8 +205,11 @@ impl Sound {
     }
 }
 
+/// For AppKit. `to_srgba_unmultiplied` goes through linear light and turns a faint white into grey.
 fn rgba(c: Color32) -> [u8; 4] {
-    c.to_srgba_unmultiplied()
+    let a = c.a();
+    let part = |v: u8| if a == 0 { 0 } else { (f32::from(v) * 255. / f32::from(a)).round() as u8 };
+    [part(c.r()), part(c.g()), part(c.b()), a]
 }
 /// The current look of the window, liquid glass included.
 fn colors() -> V {
@@ -393,6 +396,12 @@ mod tests {
                 app("/Applications/Safari.app", "Safari", 100, false, true, ""),
             ],
         }
+    }
+    #[test]
+    fn faint_colours_keep_their_hue() {
+        assert_eq!(rgba(layout::RED), layout::RED.to_array());
+        assert_eq!(rgba(Color32::WHITE.gamma_multiply(layout::SHEEN)), [255, 255, 255, 18]);
+        assert_eq!(rgba(Color32::TRANSPARENT), [0; 4]);
     }
     #[test]
     fn every_tool_is_in_one_tab() {

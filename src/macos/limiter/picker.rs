@@ -194,8 +194,8 @@ impl Panel {
         ui.painter().rect(
             left,
             8,
-            layout::FIELD,
-            Stroke::new(1_f32, if resp.hovered() { MUTED } else { LINE }),
+            layout::field_bg(),
+            Stroke::new(1_f32, if resp.hovered() { MUTED } else { layout::edge() }),
             StrokeKind::Inside,
         );
         let text = controls::single_line(
@@ -331,9 +331,9 @@ impl Panel {
                         if live { Sense::hover() } else { Sense::click() },
                     );
                     let bg = if resp.hovered() && !live {
-                        LINE
+                        layout::edge()
                     } else {
-                        layout::FIELD
+                        layout::field_bg()
                     };
                     ui.painter().rect_filled(r, 7, bg);
                     if row.speed > 0 {
