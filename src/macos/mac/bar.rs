@@ -30,8 +30,10 @@ extern "C" fn act(row: *const c_char, action: *const c_char, value: *const c_cha
         c.1(&text(row), &text(action), &text(value))
     }
 }
-/// Gets the panel ready. The NSStatusItem lives as long as QUANT. `read` describes the page as JSON, `act` gets every change.
-pub fn under(item: *mut c_void, logo: &[u8], read_page: Read, change: Act) {
+/// Gets the panel ready. `read` describes the page as JSON, `act` gets every change.
+/// # Safety
+/// `item` is an NSStatusItem that lives as long as QUANT.
+pub unsafe fn under(item: *mut c_void, logo: &[u8], read_page: Read, change: Act) {
     let _ = CALLS.set((read_page, change));
     unsafe { qm_bar_prepare(item, logo.as_ptr(), logo.len() as _, read, act) }
 }

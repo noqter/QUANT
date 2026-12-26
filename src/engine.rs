@@ -120,7 +120,10 @@ pub fn tool_file_name(name: &str) -> String {
 #[cfg(target_os = "macos")]
 fn places() -> Vec<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
+    // The plain ffmpeg of Homebrew has no WebP, OGG, OGV and AVIF encoders. The full one is not in PATH.
+    let full = ["/opt/homebrew/opt/ffmpeg-full/bin", "/usr/local/opt/ffmpeg-full/bin"].map(PathBuf::from);
     std::iter::once(tools())
+        .chain(full)
         .chain(std::env::split_paths(&path).filter(|p| p.is_absolute()))
         .chain(["/opt/homebrew/bin", "/usr/local/bin", "/opt/homebrew/lib", "/usr/local/lib"].map(PathBuf::from))
         .collect()

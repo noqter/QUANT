@@ -29,7 +29,7 @@ pub fn init(app: &AppHandle) {
 /// The menu bar icon that the panel hangs on.
 pub fn under(tray: &tray_icon::TrayIcon) {
     if let Some(item) = tray.ns_status_item() {
-        native::under(&*item as *const _ as _, include_bytes!("../../ui/macos/mark.png"), read, act)
+        unsafe { native::under(&*item as *const _ as _, include_bytes!("../../ui/macos/mark.png"), read, act) }
     }
 }
 pub fn configure(p: &Prefs) {

@@ -65,7 +65,7 @@ script refuses it until you add one. FFmpeg publishes no macOS binaries.
 
 | Tool | Needed for | Homebrew |
 | --- | --- | --- |
-| `ffmpeg`, `ffprobe` | conversions, playback of some formats | `ffmpeg` |
+| `ffmpeg`, `ffprobe` | conversions, playback of some formats | `ffmpeg-full` (the plain `ffmpeg` cannot make WebP, OGG, OGV and AVIF) |
 | `yt-dlp` | downloads | `yt-dlp` |
 | `node` | phone tools, File link, translator | `node` |
 | `libonnxruntime.dylib` | Voice Split | `onnxruntime` |

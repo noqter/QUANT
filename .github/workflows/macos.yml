@@ -11,13 +11,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the tools some tests run
-        run: brew install ffmpeg yt-dlp
+        run: brew install ffmpeg-full yt-dlp
       - name: Lint
         run: cargo clippy --locked --lib --bin quant-mac
       - name: Test
         env:
           QUANT_QUIET: 1
-        run: cargo test --locked --lib --bin quant-mac
+        run: cargo test --locked --no-fail-fast --lib --bin quant-mac
       - name: Test the updater
         run: node --test ui/macos/update.test.cjs
       - name: Build the app
