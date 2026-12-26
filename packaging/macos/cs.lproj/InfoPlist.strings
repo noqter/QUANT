@@ -1,0 +1,8 @@
+NSMicrophoneUsageDescription = "QUANT nahrává mikrofon, když spustíš nahrávání nebo hlasový nástroj.";
+NSAudioCaptureUsageDescription = "QUANT nahrává zvuk Macu a jeho aplikací pro klipy, záznamy a mixér hlasitosti.";
+NSAppleEventsUsageDescription = "QUANT ovládá jiné aplikace jen pro nástroj, který spustíš.";
+NSLocalNetworkUsageDescription = "QUANT se připojuje k telefonu na stejné Wi-Fi.";
+NSDesktopFolderUsageDescription = "QUANT otevírá a ukládá soubory, které vybereš na Ploše.";
+NSDocumentsFolderUsageDescription = "QUANT otevírá a ukládá soubory, které vybereš v Dokumentech.";
+NSDownloadsFolderUsageDescription = "QUANT otevírá a ukládá soubory, které vybereš ve Stažených souborech.";
+NSRemovableVolumesUsageDescription = "QUANT otevírá a ukládá soubory, které vybereš na externích discích.";

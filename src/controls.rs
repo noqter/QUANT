@@ -1,5 +1,5 @@
 use super::*;
-use layout::{BG, FIELD, LINE, MUTED, TEXT};
+use layout::{BG, MUTED, TEXT, edge, field_bg};
 pub fn place(ui: &mut Ui, r: Rect, w: impl Widget) -> Response {
     ui.new_child(
         UiBuilder::new()
@@ -89,6 +89,10 @@ fn advance(
 }
 /// Eased 0 to 1 after `key` changed or the element came back on screen.
 pub fn enter(ctx: &Context, id: Id, key: u64) -> f32 {
+    arrive(ctx, id, key, ENTER)
+}
+/// The same with its own length, in units of the usual motion.
+pub fn arrive(ctx: &Context, id: Id, key: u64, length: f32) -> f32 {
     let start = || Motion {
         from: 0.,
         to: 1.,
@@ -97,13 +101,13 @@ pub fn enter(ctx: &Context, id: Id, key: u64) -> f32 {
         time: 0.,
         pass: 0,
     };
-    advance(ctx, id, ENTER, start, |m| {
+    advance(ctx, id, length, start, |m| {
         if m.key != key {
             (m.key, m.x) = (key, 0.);
         }
     })
 }
-fn travel(ctx: &Context, id: Id, length: f32, target: f32) -> f32 {
+pub fn travel(ctx: &Context, id: Id, length: f32, target: f32) -> f32 {
     let start = || Motion {
         from: target,
         to: target,
@@ -351,7 +355,7 @@ pub fn row(ui: &mut Ui, label: &str, hint: &str, control: f32, strong: bool) -> 
     ui.painter().galley(pos, title, TEXT);
     if !label.is_empty() {
         ui.painter()
-            .hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0_f32, LINE));
+            .hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0_f32, edge()));
     }
     (
         r,
@@ -410,7 +414,7 @@ fn check_mark(
     let p = ui.painter();
     let border = Color32::from_rgb(87, 87, 98).lerp_to_gamma(layout::green(), hover);
     let on = self::hover(ui.ctx(), response.id.with("on"), *value);
-    let fill = FIELD
+    let fill = field_bg()
         .lerp_to_gamma(Color32::from_rgb(36, 41, 43), hover)
         .lerp_to_gamma(layout::green().lerp_to_gamma(layout::bright(), hover), on);
     let fill = if response.is_pointer_button_down_on() {
@@ -486,7 +490,7 @@ pub fn tabs(ui: &mut Ui, key: &str, selected: &mut usize, labels: &[&str]) -> bo
     let pad = if small { 3. } else { 4. };
     let frame = exact(ui, if small { 30. } else { 40. });
     ui.painter()
-        .rect_filled(frame, if small { 7 } else { 10 }, FIELD);
+        .rect_filled(frame, if small { 7 } else { 10 }, if layout::liquid() { layout::panel() } else { field_bg() });
     let r = frame.shrink(pad);
     let w = (r.width() + 2.) / labels.len() as f32;
     let mut changed = false;

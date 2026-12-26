@@ -33,8 +33,16 @@ pub fn explain(en: bool, e: &str) -> Option<&'static str> {
             "This needs LibreOffice. Get it free at libreoffice.org.",
         ),
         "paper-gs" => (
-            "Tohle potřebuje Ghostscript. Je zdarma na ghostscript.com.",
-            "This needs Ghostscript. Get it free at ghostscript.com.",
+            if cfg!(target_os = "macos") {
+                "Tohle potřebuje Ghostscript. Nainstaluj ho příkazem brew install ghostscript."
+            } else {
+                "Tohle potřebuje Ghostscript. Je zdarma na ghostscript.com."
+            },
+            if cfg!(target_os = "macos") {
+                "This needs Ghostscript. Install it with brew install ghostscript."
+            } else {
+                "This needs Ghostscript. Get it free at ghostscript.com."
+            },
         ),
         "paper-poppler" => (
             "Nainstaluj balíček poppler-utils (na Archu poppler).",
@@ -71,6 +79,9 @@ fn command(name: &str, missing: &str) -> Result<Command> {
     let mut places = vec![tool(&file)];
     let path = std::env::var_os("PATH").unwrap_or_default();
     places.extend(std::env::split_paths(&path).map(|d| d.join(&file)));
+    if cfg!(target_os = "macos") {
+        places.push(PathBuf::from("/Applications/LibreOffice.app/Contents/MacOS").join(&file));
+    }
     for root in ["ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(std::env::var_os) {
         let root = PathBuf::from(root);
         places.push(root.join("LibreOffice/program").join(&file));
@@ -233,7 +244,36 @@ mod pages {
     }
 }
 
-#[cfg(not(windows))]
+/// macOS can draw PDF pages and read text on its own.
+#[cfg(target_os = "macos")]
+mod pages {
+    use super::*;
+    use crate::{engine::check, mac};
+
+    fn draw(src: &Path, i: u32) -> Result<image::RgbaImage> {
+        mac::pdf_draw(src, i, 2400).ok_or_else(|| "paper-open".into())
+    }
+    pub fn images(src: &Path, out: &Path, stem: &str, _dir: &Path, cancel: &AtomicBool) -> Result<()> {
+        let count = mac::pdf_pages(src).ok_or("paper-open")?;
+        let digits = count.to_string().len();
+        for i in 0..count {
+            check(cancel)?;
+            let name = format!("{stem} - page-{:0digits$}.png", i + 1);
+            draw(src, i)?.save(out.join(name)).map_err(err)?;
+        }
+        Ok(())
+    }
+    pub fn text(src: &Path, _dir: &Path, cancel: &AtomicBool) -> Result<Vec<String>> {
+        (0..mac::pdf_pages(src).ok_or("paper-open")?)
+            .map(|i| {
+                check(cancel)?;
+                mac::ocr(&draw(src, i)?, "auto")
+            })
+            .collect()
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod pages {
     use super::*;
 

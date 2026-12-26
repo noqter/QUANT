@@ -21,6 +21,11 @@ impl Drop for Reader {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn decode(img: &image::RgbImage, lang: Option<&Languages>) -> Result<String> {
+    recognize(img, lang.map(|l| l.source.as_str()).unwrap_or("auto"))
+}
+#[cfg(windows)]
 fn decode(img: &image::RgbImage, lang: Option<&Languages>) -> Result<String> {
     wasapi::initialize_mta().ok().map_err(err)?;
     let result = recognize(img, lang.map(|l| l.source.as_str()).unwrap_or("auto")).map_err(err);
@@ -58,6 +63,10 @@ impl Reader {
                     "Display changed. Select the area again.",
                 )
                 .into());
+            }
+            #[cfg(target_os = "macos")]
+            if !quant::mac::allowed(quant::mac::Permission::Screen, false) {
+                return Err(screen_permission(en).into());
             }
             grab(area, 4096)
         })
@@ -104,11 +113,15 @@ impl Reader {
                         last_source = decode(&img, pair.as_ref()).map_err(|e| {
                             format!(
                                 "{} · {e}",
-                                tr(
-                                    en,
-                                    "Zkontroluj jazyk OCR ve Windows",
-                                    "Check the installed Windows OCR language"
-                                )
+                                if cfg!(target_os = "macos") {
+                                    tr(en, "Rozpoznání textu selhalo", "Text recognition failed")
+                                } else {
+                                    tr(
+                                        en,
+                                        "Zkontroluj jazyk OCR ve Windows",
+                                        "Check the installed Windows OCR language",
+                                    )
+                                }
                             )
                         })?;
                     }

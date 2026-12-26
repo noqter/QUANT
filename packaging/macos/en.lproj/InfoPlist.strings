@@ -1,0 +1,8 @@
+NSMicrophoneUsageDescription = "QUANT records your microphone when you start a recording or a voice tool.";
+NSAudioCaptureUsageDescription = "QUANT records the sound of your Mac and of its apps for clips, recordings and the volume mixer.";
+NSAppleEventsUsageDescription = "QUANT controls other apps only for the tool you start.";
+NSLocalNetworkUsageDescription = "QUANT connects to your phone on the same Wi-Fi.";
+NSDesktopFolderUsageDescription = "QUANT opens and saves the files you choose on the Desktop.";
+NSDocumentsFolderUsageDescription = "QUANT opens and saves the files you choose in Documents.";
+NSDownloadsFolderUsageDescription = "QUANT opens and saves the files you choose in Downloads.";
+NSRemovableVolumesUsageDescription = "QUANT opens and saves the files you choose on external drives.";

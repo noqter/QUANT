@@ -1,11 +1,9 @@
 //! Short original PCM cues. Each buffer lives until the process exits.
 use std::{
     f32::consts::TAU,
-    sync::{
-        OnceLock,
-        atomic::{AtomicU8, Ordering::Relaxed},
-    },
+    sync::atomic::{AtomicU8, Ordering::Relaxed},
 };
+#[cfg(windows)]
 #[link(name = "winmm")]
 unsafe extern "system" {
     fn PlaySoundW(sound: *const u8, module: usize, flags: u32) -> i32;
@@ -59,14 +57,20 @@ pub fn play(cue: Cue) {
     if cfg!(test) || volume == 0 {
         return;
     }
-    // Windows reads the buffer while it plays, so a bank is never freed. There
-    // are at most ten, one per volume step in use.
-    static BANKS: [OnceLock<[Vec<u8>; 3]>; 10] = [const { OnceLock::new() }; 10];
-    let step = volume.div_ceil(10);
-    let bank = BANKS[step as usize - 1].get_or_init(|| NOTES.map(|n| synth(n, step * 10)));
-    // SND_MEMORY | SND_ASYNC | SND_NODEFAULT. No file access or system volume changes.
-    unsafe {
-        PlaySoundW(bank[cue as usize].as_ptr(), 0, 0x0007);
+    #[cfg(target_os = "macos")]
+    quant::mac::audio::play_wav(&synth(NOTES[cue as usize], volume));
+    #[cfg(windows)]
+    {
+        use std::sync::OnceLock;
+        // Windows reads the buffer while it plays, so a bank is never freed. There
+        // are at most ten, one per volume step in use.
+        static BANKS: [OnceLock<[Vec<u8>; 3]>; 10] = [const { OnceLock::new() }; 10];
+        let step = volume.div_ceil(10);
+        let bank = BANKS[step as usize - 1].get_or_init(|| NOTES.map(|n| synth(n, step * 10)));
+        // SND_MEMORY | SND_ASYNC | SND_NODEFAULT. No file access or system volume changes.
+        unsafe {
+            PlaySoundW(bank[cue as usize].as_ptr(), 0, 0x0007);
+        }
     }
 }
 #[cfg(test)]

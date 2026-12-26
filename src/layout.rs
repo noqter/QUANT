@@ -15,12 +15,78 @@ static ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(
 static GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The background of the liquid glass look.
 pub fn glass_bg() -> Color32 {
-    Color32::from_rgba_unmultiplied(11, 11, 14, 130)
+    Color32::from_rgba_unmultiplied(11, 11, 14, if cfg!(target_os = "macos") { 56 } else { 130 })
+}
+/// The sidebar of the liquid glass look, darker for its grey labels.
+pub fn glass_side() -> Color32 {
+    Color32::from_rgba_unmultiplied(16, 16, 19, if cfg!(target_os = "macos") { 112 } else { 100 })
 }
 /// The background. With liquid glass it keeps some transparency, so the
-/// frosted backdrop of Windows shows through.
+/// frosted backdrop of the system shows through.
 pub fn bg() -> Color32 {
     if glass() { glass_bg() } else { BG }
+}
+/// The glass of macOS shows through cards and inputs too, the one of Windows only
+/// through the page.
+pub fn liquid() -> bool {
+    cfg!(target_os = "macos") && glass()
+}
+/// A surface of the page. Over liquid glass only this share of it stays.
+fn clear(c: Color32, share: f32) -> Color32 {
+    if liquid() { c.gamma_multiply(share) } else { c }
+}
+/// The white on inputs over liquid glass.
+pub const SHEEN: f32 = 0.07;
+/// How much of a card stays over liquid glass.
+pub const CARD: f32 = 0.5;
+/// Cards and bars.
+pub fn panel() -> Color32 {
+    clear(PANEL, CARD)
+}
+/// Inputs and buttons on a card.
+pub fn field_bg() -> Color32 {
+    if liquid() { Color32::WHITE.gamma_multiply(SHEEN) } else { FIELD }
+}
+pub fn edge() -> Color32 {
+    if liquid() { Color32::WHITE.gamma_multiply(0.13) } else { LINE }
+}
+/// Controls that lie right on the background.
+pub fn base() -> Color32 {
+    clear(BG, 0.)
+}
+/// A card or a button under the mouse.
+pub fn raised() -> Color32 {
+    if liquid() { Color32::from_rgb(80, 80, 90).gamma_multiply(0.55) } else { Color32::from_rgb(33, 33, 38) }
+}
+/// Colours of the standard controls.
+pub fn surfaces(v: &mut Visuals) {
+    v.panel_fill = bg();
+    v.extreme_bg_color = field_bg();
+    v.faint_bg_color = field_bg();
+    v.widgets.inactive.weak_bg_fill = field_bg();
+    v.widgets.inactive.bg_fill = field_bg();
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, if liquid() { edge() } else { Color32::from_rgb(48, 48, 54) });
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, edge());
+    v.selection.bg_fill = selected();
+}
+/// Moves the window with the mouse.
+pub fn drag(ui: &Ui) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = ui;
+        quant::mac::window_drag()
+    }
+    #[cfg(not(target_os = "macos"))]
+    ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag)
+}
+/// The key of the shortcuts inside the window.
+pub const CMD: Modifiers = if cfg!(target_os = "macos") { Modifiers::COMMAND } else { Modifiers::CTRL };
+/// Behind selected text. Grey would be lost in the grey of the glass.
+fn selected() -> Color32 {
+    if liquid() { marked(green()) } else { Color32::from_gray(72) }
+}
+pub fn marked(accent: Color32) -> Color32 {
+    accent.lerp_to_gamma(BG, 0.55)
 }
 pub fn glass() -> bool {
     GLASS.load(SeqCst)
@@ -46,6 +112,18 @@ pub fn set_accent(c: Option<[u8; 3]>) {
         SeqCst,
     );
 }
+/// The colour of the icon of a tool.
+pub fn tint(tool: &V, group: &str) -> Color32 {
+    match group {
+        "audio" => Color32::from_rgb(240, 185, 119),
+        "video" => Color32::from_rgb(133, 188, 255),
+        "utils" => DEFAULT_ACCENT,
+        "time" => Color32::from_rgb(114, 216, 224),
+        "text" => Color32::from_rgb(188, 178, 255),
+        _ if tool["category"] == "images" => Color32::from_rgb(218, 162, 241),
+        _ => Color32::from_rgb(252, 156, 165),
+    }
+}
 pub fn tr(en: bool, c: &'static str, e: &'static str) -> &'static str {
     if en { e } else { c }
 }
@@ -53,46 +131,86 @@ pub fn tr(en: bool, c: &'static str, e: &'static str) -> &'static str {
 fn roomy(width: f32, tight: f32, full: f32) -> f32 {
     remap_clamp(width, 760.0..=980.0, tight..=full)
 }
+#[cfg(target_os = "macos")]
+const FONTS: &str = "/System/Library/Fonts";
+#[cfg(windows)]
 fn windows_font(file: &str) -> PathBuf {
     PathBuf::from(std::env::var_os("WINDIR").unwrap_or("C:/Windows".into())).join("Fonts").join(file)
 }
 pub fn theme(ctx: &Context) -> HashMap<String, TextureHandle> {
-    // QUANT has only a dark look. Without this egui follows Windows and replaces
+    // QUANT has only a dark look. Without this egui follows the system and replaces
     // the style below with its own light one, under the same white labels.
     ctx.set_theme(eframe::egui::Theme::Dark);
     let mut fonts = FontDefinitions::default();
     // The last resort, for the symbol library.
-    if let Ok(bytes) = fs::read(windows_font("seguisym.ttf")) {
-        fonts.font_data.insert("symbols".into(), FontData::from_owned(bytes).into());
-        fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("symbols".into());
-    }
-    let mut style = Style::default();
-    for (family, name, path) in [
-        (FontFamily::Proportional, "regular", "segoeui.ttf"),
-        (FontFamily::Name("bold".into()), "bold", "seguisb.ttf"),
-        (
-            FontFamily::Name("display".into()),
-            "display",
-            "segoeuib.ttf",
-        ),
-    ] {
-        let data = fs::read(windows_font(path));
-        let mut names = fonts.families[&FontFamily::Proportional].clone();
-        if let Ok(bytes) = data {
-            fonts.font_data.insert(
-                name.into(),
-                FontData::from_owned(bytes)
-                    .tweak(eframe::egui::epaint::text::FontTweak {
-                        scale: 1.04,
-                        ..Default::default()
-                    })
-                    .into(),
-            );
-            names.insert(0, name.into());
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(bytes) = fs::read(Path::new(FONTS).join("Apple Symbols.ttf")) {
+            fonts.font_data.insert("symbols".into(), FontData::from_owned(bytes).into());
+            fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("symbols".into());
         }
-        fonts.families.insert(family, names);
+        // The system font has the signs of the modifier keys in full size.
+        if let Ok(bytes) = fs::read(Path::new(FONTS).join("SFNS.ttf")) {
+            fonts.font_data.insert("system".into(), FontData::from_owned(bytes).into());
+            fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "system".into());
+        }
+        let data = fs::read(Path::new(FONTS).join("HelveticaNeue.ttc"));
+        // Faces of the collection: 0 regular, 10 medium, 1 bold.
+        for (family, name, index) in [
+            (FontFamily::Proportional, "regular", 0),
+            (FontFamily::Name("bold".into()), "bold", 10),
+            (FontFamily::Name("display".into()), "display", 1),
+        ] {
+            let mut names = fonts.families[&FontFamily::Proportional].clone();
+            if let Ok(bytes) = &data {
+                fonts.font_data.insert(
+                    name.into(),
+                    FontData { index, ..FontData::from_owned(bytes.clone()) }
+                        .tweak(eframe::egui::epaint::text::FontTweak {
+                            scale: 1.04,
+                            ..Default::default()
+                        })
+                        .into(),
+                );
+                names.insert(0, name.into());
+            }
+            fonts.families.insert(family, names);
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(bytes) = fs::read(windows_font("seguisym.ttf")) {
+            fonts.font_data.insert("symbols".into(), FontData::from_owned(bytes).into());
+            fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("symbols".into());
+        }
+        for (family, name, path) in [
+            (FontFamily::Proportional, "regular", "segoeui.ttf"),
+            (FontFamily::Name("bold".into()), "bold", "seguisb.ttf"),
+            (
+                FontFamily::Name("display".into()),
+                "display",
+                "segoeuib.ttf",
+            ),
+        ] {
+            let data = fs::read(windows_font(path));
+            let mut names = fonts.families[&FontFamily::Proportional].clone();
+            if let Ok(bytes) = data {
+                fonts.font_data.insert(
+                    name.into(),
+                    FontData::from_owned(bytes)
+                        .tweak(eframe::egui::epaint::text::FontTweak {
+                            scale: 1.04,
+                            ..Default::default()
+                        })
+                        .into(),
+                );
+                names.insert(0, name.into());
+            }
+            fonts.families.insert(family, names);
+        }
     }
     ctx.set_fonts(fonts);
+    let mut style = Style::default();
     style.visuals = Visuals::dark();
     let v = &mut style.visuals;
     v.override_text_color = Some(TEXT);
@@ -101,14 +219,8 @@ pub fn theme(ctx: &Context) -> HashMap<String, TextureHandle> {
     style.interaction.tooltip_grace_time = 0.;
     style.spacing.tooltip_width = 300.;
     v.window_fill = PANEL;
-    v.panel_fill = bg();
-    v.extreme_bg_color = FIELD;
-    v.faint_bg_color = FIELD;
-    v.selection.bg_fill = Color32::from_gray(72);
+    surfaces(v);
     v.selection.stroke = Stroke::new(1.0_f32, TEXT);
-    v.widgets.inactive.weak_bg_fill = FIELD;
-    v.widgets.inactive.bg_fill = FIELD;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, LINE);
     v.widgets.hovered.weak_bg_fill = Color32::from_rgb(41, 41, 46);
     v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(74, 74, 84));
     v.widgets.active.weak_bg_fill = Color32::from_rgb(51, 51, 59);
@@ -129,8 +241,6 @@ pub fn theme(ctx: &Context) -> HashMap<String, TextureHandle> {
         w.corner_radius = CornerRadius::same(8);
         w.expansion = 0.;
     }
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(48, 48, 54));
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
     v.hyperlink_color = TEXT;
     style.text_styles.insert(TextStyle::Button, font(13., true));
     style.text_styles.insert(TextStyle::Body, font(14., false));
@@ -172,6 +282,13 @@ pub fn theme(ctx: &Context) -> HashMap<String, TextureHandle> {
             Default::default(),
         ),
     );
+    // The large one is only for the guide of the macOS app.
+    #[cfg(target_os = "macos")]
+    {
+        let mark = image::load_from_memory(include_bytes!("../ui/macos/mark.png")).unwrap().into_rgba8();
+        let img = ColorImage::from_rgba_unmultiplied([mark.width() as _, mark.height() as _], &mark);
+        icons.insert("mark".into(), ctx.load_texture("mark", img, Default::default()));
+    }
     icons
 }
 fn text(p: &Painter, pos: Pos2, s: &str, size: f32, c: Color32, bold: bool) {
@@ -196,7 +313,7 @@ fn text(p: &Painter, pos: Pos2, s: &str, size: f32, c: Color32, bold: bool) {
 fn fade(ui: &Ui, r: Rect, c: Color32, rs: &Response, rad: u8) -> f32 {
     let amt = controls::hover(ui.ctx(), rs.id, rs.hovered());
     ui.painter()
-        .rect_filled(r, rad, c.lerp_to_gamma(Color32::from_rgb(33, 33, 38), amt));
+        .rect_filled(r, rad, c.lerp_to_gamma(raised(), amt));
     amt
 }
 pub fn primary(ui: &mut Ui, label: &str) -> bool {
@@ -362,7 +479,25 @@ impl App {
         self.click_session.confirm_clear = false;
         self.display.confirm_reset();
         self.paths.clear();
+        #[cfg(target_os = "macos")]
+        let found = if self.searching { std::mem::take(&mut self.search) } else { String::new() };
         self.go(self.tool_page(i));
+        #[cfg(target_os = "macos")]
+        {
+            self.found = found;
+        }
+    }
+    /// To the tools, or back to the search that found this one.
+    fn go_back(&mut self) {
+        #[cfg(target_os = "macos")]
+        let found = std::mem::take(&mut self.found);
+        self.go("tools");
+        #[cfg(target_os = "macos")]
+        if !found.is_empty() {
+            self.searching = true;
+            self.search = found;
+            self.a.ctx.memory_mut(|m| m.request_focus(search_id()));
+        }
     }
 
     /// Switches between Compact and Expanded after the current frame. Half of a
@@ -381,6 +516,11 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         }
         self.p.compact = !self.p.compact;
+        self.fit_window();
+    }
+    /// Gives the window the size and place of the current mode.
+    pub fn fit_window(&mut self) {
+        let ctx = &self.a.ctx;
         ctx.send_viewport_cmd(ViewportCommand::Resizable(true));
         // The limits of the new mode follow once the window has its size.
         self.limits = None;
@@ -404,6 +544,33 @@ impl App {
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
         ctx.request_repaint();
     }
+    #[cfg(target_os = "macos")]
+    pub fn window_anchor(&self, saved: Option<Pos2>, size: Vec2) -> Option<Pos2> {
+        if self.a.hwnd == 0 {
+            return saved;
+        }
+        let center = self.a.ctx.input(|i| i.viewport().outer_rect.map(|r| r.center()));
+        let scale = self.a.ctx.zoom_factor();
+        let displays = quant::mac::displays();
+        let screen = |r: RECT| {
+            Rect::from_min_max(pos2(r.left as f32, r.top as f32), pos2(r.right as f32, r.bottom as f32)) / scale
+        };
+        let work = displays
+            .iter()
+            .find(|d| center.is_some_and(|c| screen(d.rect).contains(c)))
+            .or(displays.first())
+            .map(|d| screen(d.work));
+        let Some(Rect { min, max }) = work else {
+            return saved;
+        };
+        let bounds = Rect::from_min_max(min, max);
+        let center = center.unwrap_or(bounds.center());
+        let target = saved
+            .filter(|p| bounds.contains(*p))
+            .unwrap_or(center - size / 2.);
+        Some(target.clamp(min, (max - size).max(min)))
+    }
+    #[cfg(windows)]
     fn window_anchor(&self, saved: Option<Pos2>, size: Vec2) -> Option<Pos2> {
         use windows_sys::Win32::Graphics::Gdi::*;
         let h = self.a.hwnd as _;
@@ -474,6 +641,8 @@ impl App {
         self.page = id.into();
         self.notice.clear();
         self.search.clear();
+        #[cfg(target_os = "macos")]
+        self.found.clear();
         self.searching = false;
     }
     pub fn icon(&self, p: &Painter, key: &str, pos: Pos2, d: f32, c: Color32) {
@@ -530,7 +699,7 @@ impl App {
         let mid = brand.center().y;
         let grab = ui.interact(brand, ui.id().with("brand"), Sense::drag());
         if grab.drag_started() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag)
+            layout::drag(ui)
         }
         self.brand_label(
             ui.painter(),
@@ -568,7 +737,7 @@ impl App {
             let over = controls::hover(ui.ctx(), status.id, status.hovered());
             let tint = 0.09 + 0.09 * over;
             ui.painter()
-                .rect_filled(rect, 7, BG.lerp_to_gamma(accent, tint));
+                .rect_filled(rect, 7, base().lerp_to_gamma(accent, tint));
             ui.painter().circle_filled(
                 rect.left_center() + vec2(if small { 12. } else { 15. }, 0.),
                 3.,
@@ -732,7 +901,7 @@ impl App {
             let res = ui
                 .interact(b, ui.id().with("back"), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
-            fade(ui, b, BG, &res, radius);
+            fade(ui, b, base(), &res, radius);
             self.icon(
                 ui.painter(),
                 "back",
@@ -741,7 +910,7 @@ impl App {
                 MUTED,
             );
             if res.clicked() {
-                self.go("tools")
+                self.go_back()
             }
             left += if small { 25. } else { 31. };
         }
@@ -783,10 +952,10 @@ impl App {
                 .interact(rect, ui.id().with(("titlebar", k)), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
             let framed = mode || glass && !small;
-            let base = if framed {
-                Color32::from_rgb(21, 21, 25)
-            } else {
-                BG
+            let base = match framed {
+                true if liquid() => panel(),
+                true => Color32::from_rgb(21, 21, 25),
+                false => base(),
             };
             let over = if k == "hide" {
                 Color32::from_rgb(183, 34, 52)
@@ -861,7 +1030,7 @@ impl App {
                     text(
                         ui.painter(),
                         rect.right_center() - vec2(41., 0.),
-                        "Ctrl K",
+                        if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" },
                         12.,
                         Color32::from_rgb(158, 158, 170),
                         false,
@@ -876,7 +1045,10 @@ impl App {
                         self.vision.pause();
                         self.mixer.stop_listening();
                         self.phone.stop();
-                        if self.tray.is_some() {
+                        let stay = self.tray.is_some();
+                        #[cfg(target_os = "macos")]
+                        let stay = stay && self.p.background;
+                        if stay {
                             self.preview = None;
                             self.cancel_bind();
                             self.a.visible(false)
@@ -924,7 +1096,7 @@ impl App {
             ui.painter().rect(
                 field,
                 radius,
-                FIELD,
+                field_bg(),
                 Stroke::new(
                     if focused { 1.6_f32 } else { 1.0_f32 },
                     if focused {
@@ -1011,7 +1183,7 @@ impl App {
             }
             ui.painter().galley(pos, line, TEXT);
             if grab.drag_started() {
-                ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag)
+                layout::drag(ui)
             }
         }
     }
@@ -1068,8 +1240,8 @@ impl App {
             let over = controls::hover(ui.ctx(), resp.id, over);
             let on = controls::hover(ui.ctx(), resp.id.with("on"), active);
             let mix = |over: f32, full: f32| over + (full - over) * on;
-            let bg = PANEL.lerp_to_gamma(tint, mix(0.08 * over, 0.14));
-            let border = LINE.lerp_to_gamma(tint, mix(0.5 * over, 1.));
+            let bg = panel().lerp_to_gamma(tint, mix(0.08 * over, 0.14));
+            let border = edge().lerp_to_gamma(tint, mix(0.5 * over, 1.));
             let p = ui.painter();
             p.rect(
                 rect,
@@ -1304,7 +1476,7 @@ impl App {
                     let hover = fade(
                         ui,
                         rect,
-                        if small { BG } else { PANEL },
+                        if small { base() } else { panel() },
                         &res,
                         if small { 7 } else { 13 },
                     );
@@ -1314,27 +1486,19 @@ impl App {
                     } else {
                         t["group"].as_str().unwrap_or("")
                     };
-                    let tint = match group {
-                        "audio" => Color32::from_rgb(240, 185, 119),
-                        "video" => Color32::from_rgb(133, 188, 255),
-                        "utils" => DEFAULT_ACCENT,
-                        "time" => Color32::from_rgb(114, 216, 224),
-                        "text" => Color32::from_rgb(188, 178, 255),
-                        _ if t["category"] == "images" => Color32::from_rgb(218, 162, 241),
-                        _ => Color32::from_rgb(252, 156, 165),
-                    };
+                    let tint = tint(t, group);
                     if !small {
                         p.rect_filled(
                             Rect::from_center_size(rect.min + vec2(30., h / 2.), Vec2::splat(35.)),
                             10,
-                            PANEL.lerp_to_gamma(tint, 0.12 + 0.12 * hover),
+                            panel().lerp_to_gamma(tint, 0.12 + 0.12 * hover),
                         );
                         p.rect_stroke(
                             rect,
                             13,
                             Stroke::new(
                                 1.0_f32,
-                                LINE.lerp_to_gamma(Color32::from_rgb(68, 68, 77), hover),
+                                edge().lerp_to_gamma(Color32::from_rgb(68, 68, 77), hover),
                             ),
                             StrokeKind::Inside,
                         );
@@ -1617,7 +1781,7 @@ impl App {
             && self.tool.inspecting()
             && ctx.input(|i| i.screen_rect().width() < 580.)
         {
-            if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::M)) {
+            if ctx.input_mut(|i| i.consume_key(CMD, Key::M)) {
                 self.toggle();
                 return;
             }
@@ -1652,13 +1816,13 @@ impl App {
             } else if self.page == "library" && !self.files.picked.is_empty() {
                 self.files.picked.clear()
             } else if self.page != "tools" || self.searching {
-                self.go("tools")
+                self.go_back()
             } else if self.tray.is_some() {
                 self.a.visible(false)
             }
         }
         let small = self.p.compact || ctx.input(|i| i.screen_rect().width() < 580.);
-        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::K)) {
+        if ctx.input_mut(|i| i.consume_key(CMD, Key::K)) {
             if !self.searching {
                 self.go("tools");
                 self.searching = true;
@@ -1674,7 +1838,7 @@ impl App {
                 state.store(ctx, id);
             }
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::M)) {
+        if ctx.input_mut(|i| i.consume_key(CMD, Key::M)) {
             self.toggle()
         }
         self.tab_keys(ctx);
@@ -1685,7 +1849,7 @@ impl App {
             .exact_width(flow::sidebar(screen, small))
             .resizable(false)
             .frame(Frame::new().fill(if glass() {
-                Color32::from_rgba_unmultiplied(16, 16, 19, 100)
+                glass_side()
             } else {
                 Color32::from_rgb(16, 16, 19)
             }))
@@ -1797,8 +1961,8 @@ impl App {
             let card = !small && ui.available_width() > 360. && self.page != "library";
             let frame = if card {
                 Frame::new()
-                    .fill(PANEL)
-                    .stroke(Stroke::new(1.0_f32, LINE))
+                    .fill(panel())
+                    .stroke(Stroke::new(1.0_f32, edge()))
                     .corner_radius(12)
                     .inner_margin(Margin::symmetric(
                         24,

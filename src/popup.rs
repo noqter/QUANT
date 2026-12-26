@@ -4,7 +4,7 @@ use controls::{font, place, single_line, tooltip};
 use eframe::egui::ecolor::{
     gamma_u8_from_linear_f32, hsv_from_rgb, linear_f32_from_gamma_u8, rgb_from_hsv,
 };
-use layout::{BG, FIELD, green, LINE, MUTED, PANEL, TEXT, fold, tr};
+use layout::{BG, green, LINE, MUTED, PANEL, TEXT, fold, tr};
 
 fn language_key() -> Id {
     Id::new("popup-language")
@@ -19,7 +19,7 @@ pub fn begin_frame(ctx: &Context, en: bool) {
         // Escape belongs to the picker, never to the page underneath.
         let escape = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         let navigating =
-            ctx.input(|i| i.modifiers.ctrl && (i.key_pressed(Key::M) || i.key_pressed(Key::K)));
+            ctx.input(|i| (if cfg!(target_os = "macos") { i.modifiers.command } else { i.modifiers.ctrl }) && (i.key_pressed(Key::M) || i.key_pressed(Key::K)));
         if escape || navigating || ctx.memory(|m| m.top_modal_layer().is_none()) {
             close(ctx);
         }
@@ -140,7 +140,7 @@ pub fn combo(
     ui.painter().rect(
         area,
         8,
-        FIELD.lerp_to_gamma(LINE, over),
+        layout::field_bg().lerp_to_gamma(layout::edge(), over),
         Stroke::new(1_f32, border),
         StrokeKind::Inside,
     );
