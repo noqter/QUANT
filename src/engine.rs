@@ -66,6 +66,11 @@ pub fn tools() -> PathBuf {
         .parent()
         .unwrap()
         .join("tools");
+    // The tools of an app bundle.
+    #[cfg(target_os = "macos")]
+    if let Ok(resources) = dir.join("../../Resources/tools").canonicalize() {
+        return resources;
+    }
     // Cargo places tests and local builds below target/. A distributed
     // release always uses its own tools directory, regardless of the CWD.
     if !dir.is_dir() {
@@ -80,7 +85,11 @@ pub fn tools() -> PathBuf {
         }
         // Packages and AppImages are read-only, so optional tools and models
         // can also live in the user's data folder.
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join("Library/Application Support/QUANT/tools");
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         if let Some(user) = std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
@@ -101,21 +110,38 @@ pub fn tool_file_name(name: &str) -> String {
     #[cfg(not(windows))]
     {
         if name == "onnxruntime.dll" {
-            "libonnxruntime.so".into()
+            if cfg!(target_os = "macos") { "libonnxruntime.dylib" } else { "libonnxruntime.so" }.into()
         } else {
             name.strip_suffix(".exe").unwrap_or(name).to_owned()
         }
     }
 }
+/// Where programs can be. Apps started from Finder do not get the PATH of the shell.
+#[cfg(target_os = "macos")]
+fn places() -> Vec<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::iter::once(tools())
+        .chain(std::env::split_paths(&path).filter(|p| p.is_absolute()))
+        .chain(["/opt/homebrew/bin", "/usr/local/bin", "/opt/homebrew/lib", "/usr/local/lib"].map(PathBuf::from))
+        .collect()
+}
 /// Bundled copy next to the executable first, otherwise whatever the system PATH provides.
 pub fn tool(name: &str) -> PathBuf {
     let name = tool_file_name(name);
+    #[cfg(target_os = "macos")]
+    if let Some(found) = places().into_iter().map(|d| d.join(&name)).find(|p| p.is_file()) {
+        return found;
+    }
     let bundled = tools().join(&name);
     if bundled.is_file() {
         bundled
     } else {
         PathBuf::from(name)
     }
+}
+/// Node.js for the helpers of the app.
+pub fn node() -> PathBuf {
+    if cfg!(target_os = "macos") { tool("node.exe") } else { tools().join("node.exe") }
 }
 pub fn hidden(mut cmd: Command) -> Command {
     #[cfg(windows)]
@@ -248,6 +274,13 @@ pub fn dependencies() -> std::collections::BTreeMap<&'static str, Vec<&'static s
     if runtime_missing {
         cutout.push("ONNX Runtime");
     }
+    // Vision of macOS finds the subject on its own.
+    if cfg!(target_os = "macos") {
+        if cutout.contains(&"ONNX Runtime") {
+            missing.get_mut("voicesplit").unwrap().push("ONNX Runtime");
+        }
+        cutout.clear();
+    }
     missing.insert("cutout", cutout);
     for id in [
         "palette",
@@ -312,7 +345,9 @@ pub fn dependencies() -> std::collections::BTreeMap<&'static str, Vec<&'static s
             },
         );
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    missing.insert("ocr", Vec::new());
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let tesseract = if on_path("tesseract") {
             Vec::new()
@@ -834,8 +869,13 @@ fn ffmpeg(job: &Job, path: &Path) -> Result<Command> {
 }
 
 /// Errors start in Czech. The rest of the line, a file or a reason, stays.
+/// The language in the names of saved files.
+pub static EN: AtomicBool = AtomicBool::new(false);
+fn word(cs: &'static str, en: &'static str) -> &'static str {
+    if EN.load(Ordering::SeqCst) { en } else { cs }
+}
 const ENGLISH: &[(&str, &str)] = &[
-    ("Vyber existující místní soubor.", "Choose a file that exists on this PC."),
+    ("Vyber existující místní soubor.", if cfg!(target_os = "macos") { "Choose a file that exists on this Mac." } else { "Choose a file that exists on this PC." }),
     ("Vlož odkaz na jedno video z TikToku.", "Paste a link to one TikTok video."),
     ("Neplatný čas snímku.", "Invalid frame time."),
     ("Neplatný formát.", "Invalid format."),
@@ -864,8 +904,8 @@ const ENGLISH: &[(&str, &str)] = &[
     ("ONNX Runtime není dostupný.", "ONNX Runtime isn't available."),
     ("Nedaří se rozpoznat popředí. Zkus výraznější objekt.", "Can't find the foreground. Try a clearer object."),
     ("Text je pro QR kód příliš dlouhý.", "The text is too long for a QR code."),
-    ("Soubor se nepodařilo přesunout do koše.", "The file couldn't be moved to the Recycle Bin."),
-    ("Koš není k dispozici.", "The Recycle Bin isn't available."),
+    ("Soubor se nepodařilo přesunout do koše.", if cfg!(target_os = "macos") { "The file couldn't be moved to the Trash." } else { "The file couldn't be moved to the Recycle Bin." }),
+    ("Koš není k dispozici.", if cfg!(target_os = "macos") { "The Trash isn't available." } else { "The Recycle Bin isn't available." }),
 ];
 pub fn english(e: &str) -> String {
     let found = ENGLISH.iter().find_map(|(cs, en)| Some((en, e.strip_prefix(cs)?)));
@@ -927,13 +967,15 @@ pub(crate) fn run(cmd: Command, dir: &Path, cancel: &AtomicBool) -> Result<()> {
         .file_name()
         .is_some_and(|s| s == tool_file_name("yt-dlp.exe").as_str());
     let mut cmd = hidden(cmd);
-    let mut child = cmd
-        .stdout(if report {
+    cmd.stdout(if report {
             Stdio::piped()
         } else {
             Stdio::null()
         })
-        .stderr(fs::File::create(&log).map_err(err)?)
+        .stderr(fs::File::create(&log).map_err(err)?);
+    #[cfg(target_os = "macos")]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("Nelze spustit {}. {e}", cmd.get_program().to_string_lossy()))?;
     if let Some(pipe) = child.stdout.take() {
@@ -984,6 +1026,9 @@ pub(crate) fn run(cmd: Command, dir: &Path, cancel: &AtomicBool) -> Result<()> {
                     .args(["/PID", &child.id().to_string(), "/T", "/F"])
                     .output();
             }
+            // The group also has the FFmpeg started by yt-dlp.
+            #[cfg(target_os = "macos")]
+            unsafe { libc::killpg(child.id() as _, libc::SIGKILL) };
             let _ = child.kill();
             let _ = child.wait();
             return Err("Zrušeno".into());
@@ -1167,9 +1212,9 @@ pub fn process_many(job: Job, output: &Path, cancel: &AtomicBool) -> Result<Vec<
         }
         "frame" | "volume" => {
             let file = dir.join(if kind == "frame" {
-                format!("{stem} - snimek.png")
+                format!("{stem} - {}.png", word("snimek", "frame"))
             } else {
-                format!("{stem} - hlasitost.mp3")
+                format!("{stem} - {}.mp3", word("hlasitost", "volume"))
             });
             run(ffmpeg(&job, &file)?, dir, cancel)?;
             if kind == "frame" && !file.is_file() {
@@ -1179,21 +1224,21 @@ pub fn process_many(job: Job, output: &Path, cancel: &AtomicBool) -> Result<Vec<
         }
         "gif" | "mute" => {
             let file = dir.join(if kind == "gif" {
-                format!("{stem} - animace.gif")
+                format!("{stem} - {}.gif", word("animace", "animation"))
             } else {
-                format!("{stem} - bez zvuku.mp4")
+                format!("{stem} - {}.mp4", word("bez zvuku", "no sound"))
             });
             run(ffmpeg(&job, &file)?, dir, cancel)?;
             file
         }
         "compress" | "extract" => {
             let file = if kind == "compress" {
-                dir.join(format!("{stem} - mensi.mp4"))
+                dir.join(format!("{stem} - {}.mp4", word("mensi", "smaller")))
             } else {
                 if !["mp3", "wav", "flac"].contains(&opt) {
                     return Err("Neplatný formát.".into());
                 }
-                dir.join(format!("{stem} - zvuk.{opt}"))
+                dir.join(format!("{stem} - {}.{opt}", word("zvuk", "audio")))
             };
             run(ffmpeg(&job, &file)?, dir, cancel)?;
             file
@@ -1552,7 +1597,7 @@ pub fn trim(file: &Path, start: f64, end: f64) -> Result<PathBuf> {
         .prefix(".quant-")
         .tempdir_in(folder)
         .map_err(err)?;
-    let out = tmp.path().join(format!("{stem} (výřez).{ext}"));
+    let out = tmp.path().join(format!("{stem} ({}).{ext}", word("výřez", "trim")));
     let mut cmd = hidden(Command::new(tool("ffmpeg.exe")));
     cmd.args([
         "-v",

@@ -336,7 +336,7 @@ fn output_text(ui: &mut Ui, s: &str) {
         return;
     }
     Frame::new()
-        .fill(FIELD)
+        .fill(field_bg())
         .inner_margin(9)
         .corner_radius(6)
         .show(ui, |ui| {
@@ -652,8 +652,8 @@ fn clock(ui: &mut Ui, c: &mut Clock, count: bool, en: bool) {
     ui.painter().rect(
         r,
         12,
-        if small { PANEL } else { BG },
-        Stroke::new(1.0_f32, LINE),
+        if small { panel() } else { base() },
+        Stroke::new(1.0_f32, edge()),
         StrokeKind::Inside,
     );
     let progress = if count {
@@ -684,7 +684,7 @@ fn clock(ui: &mut Ui, c: &mut Clock, count: bool, en: bool) {
         x += dx;
     }
     let rail = Rect::from_center_size(c0 + vec2(0., height * 0.32), vec2(w * 0.78, 4.));
-    ui.painter().rect_filled(rail, 2, LINE);
+    ui.painter().rect_filled(rail, 2, edge());
     ui.painter().rect_filled(
         rail.with_max_x(rail.left() + rail.width() * progress),
         2,
@@ -729,7 +729,7 @@ fn clock(ui: &mut Ui, c: &mut Clock, count: bool, en: bool) {
     });
     for (i, lap) in c.laps.iter().enumerate().rev() {
         let r = ui.allocate_space(vec2(w, if small { 30. } else { 40. })).1;
-        ui.painter().rect_filled(r, 7, FIELD);
+        ui.painter().rect_filled(r, 7, field_bg());
         ui.painter().text(
             r.left_center() + vec2(12., 0.),
             Align2::LEFT_CENTER,
@@ -801,7 +801,7 @@ fn studio(ui: &mut Ui, id: &str, f: &mut Form, en: bool) {
             r,
             10,
             paint(c[1]),
-            Stroke::new(1.0_f32, LINE),
+            Stroke::new(1.0_f32, edge()),
             StrokeKind::Inside,
         );
         ui.painter().text(
@@ -978,7 +978,7 @@ fn frame_ui(ui: &mut Ui, preview: &mut FramePreview, path: &Path, option: &mut S
     *option = format!("{:.2}", at as f64 / 100.);
     let line = Rect::from_center_size(rail.center(), vec2(rail.width(), 4.));
     let x = line.left() + line.width() * (time / max.max(0.01)) as f32;
-    ui.painter().rect_filled(line, 2, LINE);
+    ui.painter().rect_filled(line, 2, edge());
     ui.painter().rect_filled(line.with_max_x(x), 2, TEXT);
     ui.painter()
         .circle_filled(pos2(x, line.center().y), 5.5, TEXT);
@@ -1223,8 +1223,8 @@ fn inspect(ui: &mut Ui, ph: &mut Photo, en: bool) {
     ui.painter().rect(
         area,
         8,
-        FIELD,
-        Stroke::new(1.0_f32, LINE),
+        field_bg(),
+        Stroke::new(1.0_f32, edge()),
         StrokeKind::Inside,
     );
     let from = transform(visible.min).floor().max(Vec2::ZERO);
@@ -1293,7 +1293,7 @@ fn show_photo(ui: &mut Ui, id: &str, ph: &mut Photo, en: bool) {
         };
         let area = ui.allocate_space(vec2(ui.available_width(), height)).1;
         ui.painter()
-            .rect(area, 9, BG, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
+            .rect(area, 9, BG, Stroke::new(1.0_f32, edge()), StrokeKind::Inside);
         let size = d * ((area.width() - 6.) / d.x).min((height - 6.) / d.y);
         let r = Rect::from_center_size(area.center(), size);
         ui.painter().image(
@@ -1310,7 +1310,7 @@ fn show_photo(ui: &mut Ui, id: &str, ph: &mut Photo, en: bool) {
             .allocate_space(vec2(ui.available_width(), if small { 49. } else { 68. }))
             .1;
         ui.painter()
-            .rect(r, 9, FIELD, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
+            .rect(r, 9, field_bg(), Stroke::new(1.0_f32, edge()), StrokeKind::Inside);
         let chip = r.shrink(7.);
         ui.painter().rect(
             chip.with_max_x(chip.left() + chip.height()),
@@ -1534,7 +1534,7 @@ impl App {
             ui.painter().rect_filled(
                 Rect::from_center_size(head.left_center() + vec2(16., 0.), Vec2::splat(32.)),
                 8,
-                Color32::from_rgb(23, 47, 38),
+                if cfg!(target_os = "macos") { layout::panel().lerp_to_gamma(green(), 0.13) } else { Color32::from_rgb(23, 47, 38) },
             );
             self.icon(
                 ui.painter(),
@@ -1610,7 +1610,7 @@ impl App {
                         .interact(drag, ui.id().with("drag-photo"), Sense::drag())
                         .drag_started()
                     {
-                        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag)
+                        layout::drag(ui)
                     }
                     drag
                 } else {
@@ -1684,7 +1684,7 @@ impl App {
                 ui.painter().rect(
                     zone,
                     11,
-                    FIELD.lerp_to_gamma(LINE, glow),
+                    field_bg().lerp_to_gamma(edge(), glow),
                     Stroke::new(
                         1.0_f32,
                         Color32::from_rgb(62, 63, 72).lerp_to_gamma(green(), glow),
@@ -2040,8 +2040,8 @@ impl App {
             ui.painter().rect(
                 r,
                 8,
-                FIELD.lerp_to_gamma(LINE, over),
-                Stroke::new(1.0_f32, LINE),
+                field_bg().lerp_to_gamma(edge(), over),
+                Stroke::new(1.0_f32, edge()),
                 StrokeKind::Inside,
             );
             self.icon(

@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="__LANG__"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>QUANT</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:680px;background:#0d0d11;color:white;font:16px system-ui;padding:20px}
+header,.row{display:flex;align-items:center;gap:8px;justify-content:space-between}b{color:#61e5b2}h1{font-size:24px;margin-top:30px}
+button,textarea,#pad{font:inherit;border:1px solid #35353e;background:#1b1b22;color:white;border-radius:13px;width:100%;margin:6px 0;padding:13px}
+button{font-weight:600;touch-action:manipulation;cursor:pointer}header button{width:auto}button:active,.primary{background:#68eabe;color:#0c1a14}button:disabled{opacity:.55}
+#status{color:#afafbd;word-break:break-word}#code{font:bold 36px monospace;letter-spacing:6px}#pad{height:36vh;touch-action:none;user-select:none;display:grid;place-items:center;background:radial-gradient(#30303c 1px,transparent 1px) 0 0/14px 14px}
+video,img{object-fit:contain;max-height:54vh;width:100%;border-radius:12px;background:black}img:fullscreen{max-height:100vh}
+textarea{resize:vertical;min-height:84px} [hidden]{display:none!important}
+#keys{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+#keys button{display:grid;place-items:center;min-height:96px;align-content:center;gap:8px;margin:0;padding:8px 3px;overflow-wrap:anywhere;font-size:14px}
+#keys span{font-size:24px;color:#67ebae}#keys button:active span{color:#111}
+#keys button.hot{border-color:#64e7af;background:#16332d}#keys button.hot:active{color:white}
+body:has(#deck:not([hidden])){background:radial-gradient(ellipse at 30% 0%,#152722,transparent 380px),#0d0e13;padding:20px 16px}
+#deck h2{color:#9ba9b0;font-size:12px;letter-spacing:1.6px;text-transform:uppercase;margin-top:26px}
+#keys{gap:10px}
+#keys button{border:1px solid #343841;background:linear-gradient(160deg,#23262f,#191b22);border-radius:19px;min-height:clamp(86px,26vw,130px);box-shadow:inset 0 1px #ffffff08,0 5px 12px #0002;transition:transform .1s ease-out,background .15s ease-out}
+#keys button span{font-size:23px;line-height:1.2;color:#78edc0}
+#keys button.hot{border-color:#6bf0bf;background:linear-gradient(145deg,#193c34,#152724)}
+#keys button:active{transform:scale(.94);background:#305149;color:white}
+#keys button:active span{color:white}
+#feedback{color:#78edc0;text-align:center;padding:12px}
+@media(prefers-reduced-motion:reduce){#keys button{transition:none}}
+</style>
+<header><strong>✥ &nbsp;QUANT</strong><button id="end"></button></header>
+<h1 id="title"></h1><p id="status"></p><b id="code"></b><main hidden id="main">
+<section id="touchpad"><div id="pad">Touchpad</div><div class="row"><button data-k="left">L</button><button data-k="up">↑</button><button data-k="down">↓</button><button data-k="right">R</button></div>
+<div class="row"><button data-k="prev">⏮</button><button data-k="play">⏯</button><button data-k="next">⏭</button><button data-k="less">−</button><button data-k="more">+</button></div>
+<div class="row"><button data-k="back">Page Up</button><button data-k="forward">Page Down</button></div><div class="row"><button data-k="cursorLeft">←</button><button data-k="space">␣</button><button data-k="cursorRight">→</button><button data-k="erase" id="erase">⌫</button><button data-k="delete">Del</button></div><textarea id="type" maxlength="400" rows="2"></textarea><button id="typeSend" class="primary"></button></section>
+<section id="clipboard"><textarea readonly id="text" rows="6"></textarea><button class="primary" id="copy"></button>
+<textarea id="paste" maxlength="16000"></textarea><button id="send"></button></section>
+<section id="deck"><h2 id="profile"></h2><div id="keys"></div><p id="feedback" role="status"></p></section>
+<section id="speaker"><button class="primary" id="listen"></button></section>
+<section id="second"><img id="display" alt=""><button id="full"></button></section>
+<section id="media"><video autoplay muted playsinline id="camera"></video><div class="row" id="quality"><button data-size="640">360p</button><button data-size="960" class="primary">540p</button><button data-size="1280">720p</button></div><button class="primary" id="run"></button><button id="flip"></button></section>
+</main><script>
+'use strict';
+const api='__API__',mode='__MODE__', el=id=>document.getElementById(id), t=(cs,en)=>document.documentElement.lang==='en'?en:cs;
+const statusLine=s=>el('status').textContent=s;
+el('title').textContent=({deck:'QUANT Deck',portal:'QUANT Portal',speaker:'Wi-Fi Speaker',touchpad:'Remote Touchpad',clipboard:'Universal Clipboard',second:'Virtual Display',wificam:'Virtual Camera',wifimic:'Virtual Microphone'})[mode];
+el('end').textContent=t('Odpojit','Disconnect');
+const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+const reusable=location.pathname.startsWith('/open/');
+let alive=true,stream,audio,processor,front=false,live=false,seqMedia=0,resolution=960;
+let browser='';
+if(reusable)try{
+ browser=localStorage.getItem('quant-device')||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+ localStorage.setItem('quant-device',browser);
+}catch{}
+const pause=ms=>new Promise(r=>setTimeout(r,ms));
+async function request(action,body,extra={}){
+  const res=await fetch(api+action,{method:'POST',headers:{'X-QUANT':id,...extra},body,cache:'no-store'});
+  if(!res.ok)throw Error(res.status);return res
+}
+function halt(){
+  live=false;
+  if(alive)statusLine(t('Pozastaveno','Paused'));
+  if(stream)stream.getTracks().forEach(x=>x.stop());
+  if(processor)processor.disconnect();if(audio)audio.close().catch(()=>{});
+  stream=audio=processor=null;el('camera').srcObject=null;el('run').textContent=t('Spustit','Start');
+}
+function end(){
+  if(!alive)return;
+  alive=false;halt();el('main').hidden=true;el('end').disabled=true;el('code').textContent='';
+  el('text').value='';el('display').removeAttribute('src');statusLine(reusable?t('Odpojeno. Spusť párování v QUANT, stránka se připojí sama.','Disconnected. Start pairing in QUANT, this page reconnects by itself.'):t('Odpojeno. Vytvoř nový QR kód v QUANT.','Disconnected. Create a new code in QUANT.'));
+  if(reusable)again();
+}
+// The phone shows this tab again when the same link is opened, without loading it.
+async function again(){
+  for(;;){
+    await pause(700);
+    if(!document.hidden)try{if((await fetch(location.pathname+'free',{cache:'no-store',signal:AbortSignal.timeout?.(3000)})).ok)return location.reload()}catch{}
+  }
+}
+el('end').onclick=()=>{request('bye').catch(()=>{});end()};
+addEventListener('pagehide',()=>{if(alive)fetch(api+'bye',{method:'POST',headers:{'X-QUANT':id},keepalive:true}).catch(()=>{});end()});
+async function connect(){
+  while(alive){
+    const result=await (await request('pair',undefined,{'X-Device':browser})).text();
+    if(result==='ok')break;
+    statusLine(t('Ověř tento kód na Macu a povol připojení.','Match this code on your Mac and allow the connection.'));
+    el('code').textContent=result;await pause(400)
+  }
+  if(!alive)return;
+  el('code').textContent='';statusLine(t('Připojeno · Nech stránku otevřenou.','Connected · Keep this page open.'));
+  for(const s of document.querySelectorAll('section'))s.hidden=s.id!==(mode.startsWith('wifi')?'media':mode);
+  el('main').hidden=false;
+  if(mode==='portal'){
+    const path=await (await request('get')).text();
+    if(!path.startsWith(api+'p/'))throw Error();
+    if(reusable)try{sessionStorage.setItem('quant-entry',JSON.stringify({path,entry:location.pathname}))}catch{}
+    alive=false;location.replace(path);return
+  }
+  const timer=setInterval(()=>{if(!alive)return clearInterval(timer);request('ping').catch(end)},3500);
+  let revision='';
+  if(mode==='deck'){
+    let last='';
+    while(alive){
+      if(document.hidden){await pause(300);continue}
+      const r=await request('get',undefined,{'X-Revision':revision});
+      if(r.status===204)continue;
+      revision=r.headers.get('X-Revision')||'';
+      const data=await r.json();
+      if(data){
+        el('feedback').textContent=data.feedback;
+        const key=JSON.stringify([data.page,data.keys]);
+        if(last!==key){
+          last=key;el('keys').replaceChildren();el('profile').textContent=data.title;
+          data.keys.forEach((item,slot)=>{
+            const b=document.createElement('button'),icon=document.createElement('span');
+            icon.textContent=item.icon;b.append(icon,document.createTextNode(item.name));
+            b.classList.toggle('hot',item.active);
+            b.onclick=async()=>{
+              b.disabled=true;
+              try{await request('put',JSON.stringify({page:data.page,slot}));navigator.vibrate?.(18)}
+              catch{el('feedback').textContent=t('Zkus to znovu','Try again')}
+              await pause(260);b.disabled=false
+            };
+            el('keys').append(b)
+          });
+        }
+      }
+    }
+  }
+  if(mode==='second'||mode==='clipboard')while(alive){
+    if(document.hidden){await pause(300);continue}
+    const r=await request('get',undefined,{'X-Revision':revision});
+    revision=r.headers.get('X-Revision')||revision;
+    if(r.status===204)continue;
+    if(mode==='clipboard'){const text=await r.text();if(el('text').value!==text)el('text').value=text}
+    else{const url=URL.createObjectURL(await r.blob()),img=el('display'),old=img.src;img.src=url;await img.decode().catch(()=>{});URL.revokeObjectURL(old)}
+  }
+}
+el('copy').textContent=t('Kopírovat v telefonu','Copy on phone');
+el('copy').onclick=async()=>{try{await navigator.clipboard.writeText(el('text').value);statusLine(t('Zkopírováno','Copied'))}catch{el('text').select();statusLine(t('Použij Kopírovat','Choose Copy'))}};
+el('send').textContent=t('Do schránky Macu','Send to Mac clipboard');
+el('paste').placeholder=t('Vlož text do tohoto pole','Paste text here');
+el('send').onclick=()=>request('put',el('paste').value).then(()=>{el('paste').value=''}).catch(end);
+el('full').textContent=t('Celá obrazovka','Full screen');
+el('full').onclick=()=>{const img=el('display');if(img.requestFullscreen)img.requestFullscreen();else img.style='position:fixed;inset:0;height:100%;max-height:100%;z-index:5'};
+el('display').onclick=()=>el('display').removeAttribute('style');
+let seq=Promise.resolve(),dx=0,dy=0,start,x,y,dist,moving=false;
+function input(k,extra={}){seq=seq.then(()=>{if(alive)return request('put',JSON.stringify({k,...extra}))}).catch(end);return seq}
+const pad=el('pad');
+pad.onpointerdown=e=>{pad.setPointerCapture(e.pointerId);start=Date.now();x=e.clientX;y=e.clientY;dist=0};
+pad.onpointermove=e=>{if(!pad.hasPointerCapture(e.pointerId))return;dist+=Math.abs(e.clientX-x)+Math.abs(e.clientY-y);dx+=2*(e.clientX-x);dy+=2*(e.clientY-y);x=e.clientX;y=e.clientY};
+if(mode==='touchpad')setInterval(()=>{if(!alive||moving||!(dx||dy))return;moving=true;input('move',{x:Math.round(dx),y:Math.round(dy)}).finally(()=>moving=false);dx=dy=0},10);
+pad.onpointerup=()=>{if(dist<7)input(Date.now()-start>500?'right':'left')};
+for(const b of document.querySelectorAll('[data-k]'))b.onclick=()=>input(b.dataset.k);
+el('type').placeholder=t('Text pro aktivní okno na Macu','Text for the active Mac window');
+el('type').onkeydown=e=>{if(e.key==='Backspace'&&!el('type').value){e.preventDefault();input('erase')}};
+el('erase').title=t('Smazat na Macu','Delete on Mac');
+let repeat,hold;
+el('erase').style.touchAction='none';
+el('erase').onpointerdown=e=>{
+  el('erase').setPointerCapture(e.pointerId);
+  hold=setTimeout(()=>{repeat=setInterval(()=>input('erase'),100)},430)
+};
+el('erase').onlostpointercapture=()=>{clearTimeout(hold);clearInterval(repeat)};
+el('erase').oncontextmenu=e=>e.preventDefault();
+el('typeSend').textContent=t('Napsat na Macu','Type on Mac');
+el('typeSend').onclick=()=>{input('text',{text:el('type').value});el('type').value=''};
+el('listen').textContent=t('Přehrát','Play');
+// Plays the sound as soon as the Wi-Fi allows. It waits longer after each gap and slowly gets back.
+class Ring{
+  constructor(){this.data=new Float32Array(192000);this.end=0;this.at=0;this.wait=1920;this.on=false;this.gain=0;this.last=[0,0]}
+  push(pcm){
+    for(let i=0;i<pcm.length;i+=2,this.end++){const n=this.end%96000*2;this.data[n]=pcm[i]/32768;this.data[n+1]=pcm[i+1]/32768}
+    if(this.end-this.at>this.wait+4800)this.at=this.end-this.wait
+  }
+  pull(out){
+    let left=this.end-this.at;
+    if(!this.on&&left>=this.wait){this.on=true;left=this.wait;this.at=this.end-left}
+    // A little faster or slower than real time, which nobody hears, keeps the wait and the two clocks together.
+    const rate=1+Math.max(-.004,Math.min(.01,(left-this.wait)/this.wait*.02));
+    for(let i=0;i<out[0].length;i++){
+      if(this.on&&this.end-this.at<2){this.on=false;this.wait=Math.min(9600,this.wait+960)}
+      this.gain=Math.max(0,Math.min(1,this.gain+(this.on?1:-1)/240));
+      const n=Math.floor(this.at),f=this.at-n;
+      for(let c=0;c<2;c++){
+        if(this.on)this.last[c]=this.data[n%96000*2+c]*(1-f)+this.data[(n+1)%96000*2+c]*f;
+        out[c][i]=this.last[c]*this.gain
+      }
+      if(this.on)this.at+=rate
+    }
+    this.wait=Math.max(1920,this.wait-out[0].length*.0002)
+  }
+}
+el('listen').onclick=async()=>{
+  if(audio){halt();el('listen').textContent=t('Přehrát','Play');return}
+  const ac=audio=new AudioContext({sampleRate:48000,latencyHint:'interactive'});
+  try{
+    await ac.resume();el('listen').textContent='Stop';
+    let node,play;
+    if(ac.audioWorklet){
+      const code='const Ring='+Ring+";registerProcessor('ring',class extends AudioWorkletProcessor{constructor(){super();this.ring=new Ring;this.port.onmessage=e=>this.ring.push(e.data)}process(_,out){this.ring.pull(out[0]);return true}})";
+      const url=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
+      try{
+        await ac.audioWorklet.addModule(url);
+        node=new AudioWorkletNode(ac,'ring',{numberOfInputs:0,outputChannelCount:[2]});play=a=>node.port.postMessage(a,[a.buffer])
+      }catch{}finally{URL.revokeObjectURL(url)}
+    }
+    if(!node){
+      const ring=new Ring;play=a=>ring.push(a);
+      node=ac.createScriptProcessor(512,1,2);node.onaudioprocess=e=>ring.pull([e.outputBuffer.getChannelData(0),e.outputBuffer.getChannelData(1)])
+    }
+    if(audio!==ac)return;
+    processor=node;node.connect(ac.destination);
+    const reader=(await request('listen')).body.getReader();
+    let rest=new Uint8Array(0);
+    while(audio===ac){
+      const {value,done}=await reader.read();
+      if(done)throw Error();
+      const all=new Uint8Array(rest.length+value.length);all.set(rest);all.set(value,rest.length);
+      const n=all.length&~3;rest=all.slice(n);
+      if(n&&audio===ac)play(new Int16Array(all.buffer.slice(0,n)))
+    }
+    reader.cancel()
+  }catch{if(audio===ac)end()}
+};
+const cam=mode==='wificam',video=el('camera');
+el('quality').hidden=video.hidden=el('flip').hidden=!cam;
+function rememberCamera(){
+ if(cam&&reusable)try{localStorage.setItem('quant-camera',JSON.stringify({front,resolution}))}catch{}
+}
+if(cam&&reusable)try{
+ const prefs=JSON.parse(localStorage.getItem('quant-camera')||'{}');
+ if([640,960,1280].includes(prefs.resolution))resolution=prefs.resolution;
+ front=prefs.front===true;
+ for(const x of document.querySelectorAll('[data-size]'))x.classList.toggle('primary',Number(x.dataset.size)===resolution);
+}catch{}
+for(const button of document.querySelectorAll('[data-size]'))button.onclick=()=>{
+  resolution=Number(button.dataset.size);rememberCamera();
+  for(const x of document.querySelectorAll('[data-size]'))x.classList.toggle('primary',x===button);
+  if(live){halt();begin()}
+};el('flip').textContent=t('Otočit kameru','Flip camera');
+el('flip').onclick=()=>{front=!front;rememberCamera();if(live){halt();begin()}else statusLine(front?t('Přední','Front'):t('Zadní','Rear'))};
+el('run').textContent=t('Spustit','Start');
+el('run').onclick=()=>{if(live){halt();if(cam)request('clear',undefined,{'X-Sequence':String(++seqMedia)}).catch(end)}else begin()};
+async function begin(){
+  el('run').disabled=true;
+  try{
+    if(!navigator.mediaDevices?.getUserMedia)throw Error(t('Je nutné důvěryhodné HTTPS.','Trusted HTTPS required.'));
+    if(!cam){audio=new AudioContext({sampleRate:48000});await audio.resume()}
+    const current=await navigator.mediaDevices.getUserMedia(cam?{video:{facingMode:front?'user':'environment',width:{ideal:resolution},height:{ideal:Math.round(resolution*9/16)},frameRate:{ideal:30,max:30}}}:{audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
+    if(!alive){current.getTracks().forEach(x=>x.stop());return}
+    stream=current;live=true;el('run').textContent='Stop';el('run').disabled=false;
+    statusLine(t('Vysílám do Macu','Streaming to Mac'));
+    if(cam){
+      video.srcObject=stream;await video.play();
+      const c=document.createElement('canvas'),g=c.getContext('2d');
+      let pending=0,encoding=false,last=-100,frames=0,since=performance.now(),quality=.73;
+      const draw=(now)=>{
+        if(!alive||!live||stream!==current)return;
+        if(video.requestVideoFrameCallback)video.requestVideoFrameCallback(draw);else requestAnimationFrame(draw);
+        if(encoding||pending>=3||now-last<27||!video.videoWidth)return;
+        last=now;encoding=true;
+        const s=Math.min(1,resolution/Math.max(video.videoWidth,video.videoHeight));
+        const w=Math.round(video.videoWidth*s),h=Math.round(video.videoHeight*s);
+        if(c.width!==w||c.height!==h){c.width=w;c.height=h}
+        g.drawImage(video,0,0,w,h);
+        c.toBlob(b=>{
+          encoding=false;
+          if(!b||stream!==current||!live)return;
+          if(b.size>630000){quality=Math.max(.35,quality-.1);return}
+          pending++;
+          request('put',b,{'X-Sequence':String(++seqMedia)}).then(()=>{
+            if(stream!==current)return;
+            frames++;
+            const dt=performance.now()-since;
+            if(dt>=1000){statusLine(w+' × '+h+'  ·  '+Math.round(1000*frames/dt)+' FPS');frames=0;since=performance.now()}
+          }).catch(()=>{if(stream===current)end()}).finally(()=>pending--);
+        },'image/jpeg',quality)
+      };
+      draw(performance.now());
+    }else{
+      const ac=audio,source=ac.createMediaStreamSource(stream),queue=[];
+      let sending=false;
+      async function flush(){
+        if(sending)return;sending=true;
+        try{
+          while(queue.length&&stream===current&&live){
+            const packets=queue.splice(0,4);
+            await request('put',new Blob(packets));
+          }
+        }catch{if(stream===current)end()}finally{sending=false}
+      }
+      function packet(a){
+        if(!live||stream!==current)return;
+        const step=ac.sampleRate/48000,p=new Int16Array(Math.round(a.length/step));
+        for(let i=0;i<p.length;i++)p[i]=Math.max(-1,Math.min(1,a[Math.floor(i*step)]))*32767;
+        if(queue.length>=7)queue.shift();
+        queue.push(p.buffer);flush()
+      }
+      if(ac.audioWorklet){
+        const code="class PCM extends AudioWorkletProcessor{constructor(){super();this.arr=new Float32Array(Math.round(sampleRate/50));this.n=0}process(ins){const a=ins[0][0];if(a)for(const x of a){this.arr[this.n++]=x;if(this.n===this.arr.length){this.port.postMessage(this.arr);this.n=0}}return true}}registerProcessor('pcm',PCM)";
+        const url=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
+        try{
+          await ac.audioWorklet.addModule(url);
+          if(stream!==current)return;
+          processor=new AudioWorkletNode(ac,'pcm');processor.port.onmessage=e=>packet(e.data)
+        }catch{}finally{URL.revokeObjectURL(url)}
+      }
+      if(stream!==current)return;
+      if(!processor){
+        processor=ac.createScriptProcessor(1024,1,1);
+        processor.onaudioprocess=e=>packet(e.inputBuffer.getChannelData(0))
+      }
+      source.connect(processor);processor.connect(ac.destination)
+    }
+  }catch(e){halt();statusLine(t('Přístup selhal · ','Access failed · ')+e.message)}
+  finally{el('run').disabled=false}
+}
+connect().catch(end)
+</script></html>

@@ -1,9 +1,9 @@
 use super::engine::{Result, err};
 use image::{
     DynamicImage, GrayImage, ImageReader, Luma,
-    imageops::{self, FilterType},
+    imageops::FilterType,
 };
-use ort::{session::Session, value::Tensor};
+use ort::session::Session;
 use std::path::Path;
 
 /// `need` gets the size of the decoded picture in bytes, its width and height. It
@@ -57,7 +57,7 @@ pub(crate) fn session(model: &Path) -> Result<Session> {
         }
         #[cfg(not(windows))]
         {
-            dll = std::path::PathBuf::from("libonnxruntime.so");
+            dll = crate::engine::tool_file_name("onnxruntime.dll").into();
         }
     }
     static ENV: std::sync::OnceLock<Result<ort::environment::Environment>> =
@@ -79,7 +79,20 @@ pub(crate) fn session(model: &Path) -> Result<Session> {
         .map_err(err)
 }
 
+#[cfg(target_os = "macos")]
+pub fn cutout(img: DynamicImage, _model: &Path) -> Result<DynamicImage> {
+    let mut pixels = img.into_rgba8();
+    let mask = crate::mac::foreground(&pixels)?.ok_or("Nedaří se rozpoznat popředí. Zkus výraznější objekt.")?;
+    for (p, a) in pixels.pixels_mut().zip(mask.pixels()) {
+        p[3] = ((p[3] as u16 * a[0] as u16 + 127) / 255) as u8;
+    }
+    Ok(DynamicImage::ImageRgba8(pixels))
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn cutout(img: DynamicImage, model: &Path) -> Result<DynamicImage> {
+    use image::imageops;
+    use ort::value::Tensor;
     let mut session = session(model)?;
     const N: usize = 320;
     const AREA: usize = N * N;

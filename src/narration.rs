@@ -1,6 +1,6 @@
 //! Record Voice: tune a microphone, then record narration to WAV for video editing.
 use super::*;
-use layout::{green, LINE, MUTED, RED, tr};
+use layout::{green, MUTED, RED, tr};
 use std::{
     collections::VecDeque,
     io::{BufWriter, Seek, SeekFrom, Write as _},
@@ -444,7 +444,7 @@ fn meter(ui: &mut Ui, level: f32, clipped: bool, en: bool) {
     p.rect_filled(
         Rect::from_x_y_ranges(x(-18.)..=x(-6.), r.y_range()),
         0,
-        Color32::from_rgb(28, 58, 38),
+        if cfg!(target_os = "macos") { Color32::from_gray(28).lerp_to_gamma(green(), 0.15) } else { Color32::from_rgb(28, 58, 38) },
     );
     let d = db(level);
     let color = if clipped || d > -1. {
@@ -455,7 +455,7 @@ fn meter(ui: &mut Ui, level: f32, clipped: bool, en: bool) {
         green()
     };
     p.rect_filled(Rect::from_x_y_ranges(r.left()..=x(d), r.y_range()), 5, color);
-    p.rect_stroke(r, 5, Stroke::new(1_f32, LINE), StrokeKind::Inside);
+    p.rect_stroke(r, 5, Stroke::new(1_f32, layout::edge()), StrokeKind::Inside);
     let text = if clipped {
         tr(en, "Přebuzeno", "Clipping").to_owned()
     } else {

@@ -131,7 +131,7 @@ impl Languages {
                 lang: self.source.clone(),
             });
         }
-        let mut child = engine::hidden(Command::new(engine::tools().join("node.exe")))
+        let mut child = engine::hidden(Command::new(engine::node()))
             .env_remove("NODE_OPTIONS")
             .args(["-e", include_str!("../ui/translate.cjs")])
             .stdin(Stdio::piped())
@@ -247,7 +247,7 @@ impl Writer {
             }
         }
         let run = agreed && self.pending.is_none() && !self.input.trim().is_empty();
-        let enter = edit.has_focus() && ui.input(|i| i.modifiers.ctrl && i.key_pressed(Key::Enter));
+        let enter = edit.has_focus() && ui.input(|i| (if cfg!(target_os = "macos") { i.modifiers.command } else { i.modifiers.ctrl }) && i.key_pressed(Key::Enter));
         let r = ui.allocate_space(vec2(w, 32.)).1;
         let click = ui
             .add_enabled_ui(run, |ui| {

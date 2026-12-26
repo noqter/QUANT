@@ -54,7 +54,7 @@ fn rate(v: &str) -> Result<&str> {
 
 /// Compensates the 5 ms delay of alimiter. FFmpeg 4.4, which Ubuntu 22.04
 /// ships, does not have the option.
-pub const LATENCY: &str = if cfg!(windows) { ":latency=true" } else { "" };
+pub const LATENCY: &str = if cfg!(any(windows, target_os = "macos")) { ":latency=true" } else { "" };
 // Only constant filter expressions and validated numbers reach FFmpeg.
 pub fn filters(job: &Job, cmd: &mut Command) -> Result<()> {
     let v = job.option.as_str();

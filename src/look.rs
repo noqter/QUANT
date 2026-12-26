@@ -67,10 +67,16 @@ pub fn apply(ctx: &Context, s: &Settings, hwnd: isize) {
         } else {
             eframe::egui::style::ScrollAnimation::none()
         };
-        style.visuals.panel_fill = layout::bg();
+        layout::surfaces(&mut style.visuals);
     });
 }
+/// False when "Reduce motion" is on in the accessibility settings.
+#[cfg(target_os = "macos")]
+fn system_motion() -> bool {
+    !quant::mac::reduce_motion() || cfg!(test)
+}
 /// False when animations are turned off in Windows accessibility settings.
+#[cfg(windows)]
 fn system_motion() -> bool {
     let mut on = 1i32;
     unsafe {
@@ -170,8 +176,8 @@ impl App {
             controls::hint(
                 ui,
                 t(
-                    "Animace jsou vypnuté v nastavení Windows.",
-                    "Animations are turned off in Windows settings.",
+                    if cfg!(target_os = "macos") { "Animace jsou vypnuté v nastavení macOS." } else { "Animace jsou vypnuté v nastavení Windows." },
+                    if cfg!(target_os = "macos") { "Animations are turned off in macOS settings." } else { "Animations are turned off in Windows settings." },
                 ),
             );
         }
@@ -262,8 +268,8 @@ impl App {
             &mut glass,
             t("Liquid glass", "Liquid glass"),
             t(
-                "Průsvitné pozadí s rozmazaným sklem. Zapne se po restartu QUANT. Potřebuje zapnuté efekty průhlednosti ve Windows.",
-                "A see-through background with frosted glass. It turns on after you restart QUANT. Needs transparency effects in Windows.",
+                if cfg!(target_os = "macos") { "Průsvitné pozadí s rozmazaným sklem. Nefunguje, když je v macOS zapnuté Snížit průhlednost." } else { "Průsvitné pozadí s rozmazaným sklem. Zapne se po restartu QUANT. Potřebuje zapnuté efekty průhlednosti ve Windows." },
+                if cfg!(target_os = "macos") { "A see-through background with frosted glass. It needs Reduce transparency turned off in macOS." } else { "A see-through background with frosted glass. It turns on after you restart QUANT. Needs transparency effects in Windows." },
             ),
             false,
         ) {
@@ -285,5 +291,6 @@ impl App {
 }
 
 #[cfg(test)]
-#[path = "look_tests.rs"]
+#[cfg_attr(target_os = "macos", path = "macos/look_tests.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "look_tests.rs")]
 mod tests;

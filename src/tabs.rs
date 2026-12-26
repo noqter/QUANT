@@ -161,7 +161,7 @@ impl App {
     }
     pub(super) fn tab_keys(&mut self, ctx: &Context) {
         let pressed = |modifiers, key| ctx.input_mut(|i| i.consume_key(modifiers, key));
-        if self.on_tool() && pressed(Modifiers::CTRL, Key::T) {
+        if self.on_tool() && pressed(CMD, Key::T) {
             self.new_tab();
         }
         let n = self.tabs.list.len();
@@ -173,13 +173,13 @@ impl App {
             self.show_tab((self.tabs.active + n - 1) % n);
         } else if pressed(Modifiers::CTRL, Key::Tab) {
             self.show_tab((self.tabs.active + 1) % n);
-        } else if self.on_tool() && pressed(Modifiers::CTRL, Key::W) {
+        } else if self.on_tool() && pressed(CMD, Key::W) {
             self.close_tab(self.tabs.active);
         }
     }
     /// Offers the first extra tab. Later the strip has the same button.
     pub(super) fn tab_button(&mut self, ui: &mut Ui, r: Rect) {
-        let hint = tr(self.p.en, "Otevřít další nástroj · Ctrl+T", "Open another tool · Ctrl+T");
+        let hint = another(self.p.en);
         if plus(ui, r, "header-new-tab", hint, false) {
             self.new_tab();
         }
@@ -211,12 +211,12 @@ impl App {
                 .on_hover_cursor(CursorIcon::PointingHand);
             res.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, front, name));
             let hover = ui.ctx().animate_bool(res.id.with("hover"), res.contains_pointer());
-            let fill = if front { Color32::from_rgb(41, 41, 47) } else { PANEL };
+            let fill = if front { Color32::from_rgb(41, 41, 47) } else { panel() };
             ui.painter().rect(
                 area,
                 8,
                 fill.lerp_to_gamma(Color32::from_rgb(48, 48, 55), hover),
-                Stroke::new(1.0_f32, if front || res.has_focus() { Color32::from_rgb(92, 92, 103) } else { LINE }),
+                Stroke::new(1.0_f32, if front || res.has_focus() { Color32::from_rgb(92, 92, 103) } else { edge() }),
                 StrokeKind::Inside,
             );
             let size = if small { 14. } else { 16. };
@@ -286,7 +286,7 @@ impl App {
             }
         }
         let at = Rect::from_min_size(r.min + vec2(step * n as f32, 0.), Vec2::splat(h));
-        let hint = tr(en, "Otevřít další nástroj · Ctrl+T", "Open another tool · Ctrl+T");
+        let hint = another(en);
         if plus(ui, at, "strip-new-tab", hint, self.tabs.adding) {
             if self.tabs.adding {
                 self.tabs.adding = false;
@@ -322,4 +322,11 @@ fn plus(ui: &mut Ui, r: Rect, id: &str, hint: &str, on: bool) -> bool {
     ui.painter().hline(c.x - 5.0..=c.x + 5., c.y, stroke);
     ui.painter().vline(c.x, c.y - 5.0..=c.y + 5., stroke);
     res.clicked()
+}
+fn another(en: bool) -> &'static str {
+    if cfg!(target_os = "macos") {
+        tr(en, "Otevřít další nástroj · ⌘T", "Open another tool · ⌘T")
+    } else {
+        tr(en, "Otevřít další nástroj · Ctrl+T", "Open another tool · Ctrl+T")
+    }
 }

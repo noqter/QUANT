@@ -1,4 +1,7 @@
 pub mod workshop;
+#[cfg(target_os = "macos")]
+#[path = "macos/mac/mod.rs"]
+pub mod mac;
 mod split;
 pub mod document;
 pub mod engine;
@@ -269,6 +272,15 @@ mod tests {
             )
         }
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn tools_are_found_without_a_shell_path() {
+        for name in ["ffmpeg.exe", "ffprobe.exe", "node.exe", "yt-dlp.exe"] {
+            let p = crate::engine::tool(name);
+            assert!(p.is_absolute() && p.is_file(), "{}", p.display());
+        }
+        assert_eq!(crate::engine::tool("missing"), Path::new("missing"));
+    }
     #[cfg(windows)]
     #[test]
     fn bundled_tools_are_preferred() {
@@ -408,6 +420,11 @@ mod tests {
         let secs: f64 = text.lines().last().unwrap().trim().parse().unwrap();
         assert!((1.5..=3.2).contains(&secs), "{secs}");
         assert!(crate::engine::trim(&video, 4.0, 2.0).is_err());
+        assert!(cut.to_string_lossy().ends_with("(výřez).mp4"));
+        crate::engine::EN.store(true, std::sync::atomic::Ordering::SeqCst);
+        let cut = crate::engine::trim(&video, 2.0, 4.0).unwrap();
+        crate::engine::EN.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(cut.to_string_lossy().ends_with("(trim).mp4"));
     }
     #[cfg(not(windows))]
     #[test]

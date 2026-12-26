@@ -14,6 +14,14 @@ const TTL: Duration = Duration::from_secs(900);
 const LONGEST: Duration = Duration::from_secs(7200);
 const LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 const PAGE: &str = include_str!("../ui/phone.html");
+#[cfg(target_os = "macos")]
+fn page() -> String {
+    mac_words(PAGE)
+}
+#[cfg(not(target_os = "macos"))]
+fn page() -> &'static str {
+    PAGE
+}
 
 fn safe_name(name: &str) -> String {
     // A cut extension would leave a file that nothing opens.
@@ -40,7 +48,11 @@ fn safe_name(name: &str) -> String {
     }
     let lower = new.to_ascii_lowercase();
     if lower == "desktop.ini"
-        || [".lnk", ".scf", ".url", ".library-ms", ".search-ms"]
+        || if cfg!(target_os = "macos") {
+            [".lnk", ".url", ".webloc", ".inetloc", ".fileloc", ".terminal", ".command", ".tool"].as_slice()
+        } else {
+            [".lnk", ".scf", ".url", ".library-ms", ".search-ms"].as_slice()
+        }
             .iter()
             .any(|e| lower.ends_with(e))
     {
@@ -103,6 +115,7 @@ impl Catalog {
 #[derive(Clone, Default)]
 pub struct Progress(Arc<Mutex<(u128, u128)>>);
 impl Progress {
+    #[cfg_attr(target_os = "macos", allow(dead_code))] // For the Island, which is off.
     pub fn percent(&self) -> Option<u8> {
         let (done, total) = *self.0.lock().unwrap();
         (total != 0).then(|| (done * 100 / total) as u8)
@@ -314,7 +327,7 @@ fn serve(mut stream: TcpStream, s: &State) -> io::Result<()> {
         return error(&mut stream, "404 Not Found");
     };
     match (request.method.unwrap_or(""), route) {
-        ("GET", "") => reply(&mut stream, "200 OK", "text/html; charset=utf-8", PAGE),
+        ("GET", "") => reply(&mut stream, "200 OK", "text/html; charset=utf-8", &page()),
         ("GET", "files") => {
             let catalog = s.catalog.lock().unwrap();
             let revision = catalog.revision;
@@ -621,7 +634,7 @@ impl Panel {
         if choice(
             ui,
             area,
-            tr(en, "+ Přidat soubory z PC", "+ Add files from PC"),
+            tr(en, if cfg!(target_os = "macos") { "+ Přidat soubory z Macu" } else { "+ Přidat soubory z PC" }, if cfg!(target_os = "macos") { "+ Add files from Mac" } else { "+ Add files from PC" }),
             false,
         )
         .clicked()
@@ -973,7 +986,7 @@ impl App {
             controls::hint(
                 ui,
                 t(
-                    "Telefon i PC připoj ke stejné důvěryhodné síti. Přenos je nešifrovaný. Kdo má odkaz, může posílat soubory a stahovat výběr.",
+                    if cfg!(target_os = "macos") { "Telefon i Mac připoj ke stejné důvěryhodné síti. Přenos je nešifrovaný. Kdo má odkaz, může posílat soubory a stahovat výběr." } else { "Telefon i PC připoj ke stejné důvěryhodné síti. Přenos je nešifrovaný. Kdo má odkaz, může posílat soubory a stahovat výběr." },
                     "Use the same trusted network. Transfers are unencrypted. Anyone with the link can upload and download selected files.",
                 ),
             );
@@ -1045,7 +1058,7 @@ mod tests {
         fs::write(&file, &bytes).unwrap();
         let share = Share::start(Ipv4Addr::LOCALHOST, out.clone(), vec![file]).unwrap();
         let s = &share.state;
-        assert_eq!(content(&request(s, "GET", "", &[])), PAGE.as_bytes());
+        assert_eq!(content(&request(s, "GET", "", &[])), page().as_bytes());
         let data: V = serde_json::from_slice(content(&request(s, "GET", "files", &[]))).unwrap();
         assert_eq!(data["files"][0]["name"], "Čaj & žluť.png");
         assert_eq!(content(&request(s, "GET", "file/0", &[])), bytes);
@@ -1233,5 +1246,7 @@ mod tests {
         assert_eq!(safe_name(&format!("{}.lnk", "a".repeat(200))).len(), 129);
         assert_eq!(safe_name("A:stream"), "A_stream");
         assert_eq!(safe_name("test.lnk"), "test.lnk.download");
+        #[cfg(target_os = "macos")]
+        assert_eq!(safe_name("a.Command"), "a.Command.download");
     }
 }

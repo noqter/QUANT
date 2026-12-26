@@ -347,7 +347,13 @@ pub fn duplicates(root: &Path, near: bool, cancel: &AtomicBool) -> Result<Scan> 
             let _ = entry;
             meta.file_attributes() & (0x400 | 0x1000) != 0
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            // Files that are only in iCloud would have to be downloaded first.
+            use std::os::macos::fs::MetadataExt;
+            entry.file_type().map_or(true, |t| t.is_symlink()) || meta.st_flags() & 0x4000_0000 != 0
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = meta;
             entry.file_type().map(|t| t.is_symlink()).unwrap_or(true)

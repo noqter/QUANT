@@ -33,7 +33,7 @@ impl Upload {
         Self::connect(file, len, url)
     }
     fn connect(file: &Path, len: u64, url: String) -> std::io::Result<Self> {
-        let mut cmd = engine::hidden(Command::new(engine::tools().join("node.exe")));
+        let mut cmd = engine::hidden(Command::new(engine::node()));
         let mut child = cmd
             .env_remove("NODE_OPTIONS")
             .env_remove("NODE_TLS_REJECT_UNAUTHORIZED")
@@ -143,13 +143,13 @@ impl App {
             ui.painter().rect(
                 zone,
                 10,
-                layout::FIELD,
+                layout::field_bg(),
                 Stroke::new(
                     1_f32,
                     if drag || hover.hovered() {
                         green()
                     } else {
-                        layout::LINE
+                        layout::edge()
                     },
                 ),
                 StrokeKind::Inside,

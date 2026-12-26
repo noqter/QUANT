@@ -1,0 +1,29 @@
+name: macOS
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the tools some tests run
+        run: brew install ffmpeg yt-dlp
+      - name: Lint
+        run: cargo clippy --locked --lib --bin quant-mac
+      - name: Test
+        env:
+          QUANT_QUIET: 1
+        run: cargo test --locked --lib --bin quant-mac
+      - name: Test the updater
+        run: node --test ui/macos/update.test.cjs
+      - name: Build the app
+        run: packaging/macos/bundle.sh zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QUANT-macOS
+          path: target/QUANT-macOS.zip
+          if-no-files-found: error

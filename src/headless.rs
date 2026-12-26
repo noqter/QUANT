@@ -27,6 +27,8 @@ pub(super) fn mock() -> App {
         page: "tools".into(),
         search: String::new(),
         searching: false,
+        #[cfg(target_os = "macos")]
+        found: String::new(),
         notice: String::new(),
         rescue: Default::default(),
         limiter: Default::default(),
@@ -233,6 +235,8 @@ fn preview() {
             ("confirm", 0),
             ("rename", 0),
             ("player", 0),
+            #[cfg(target_os = "macos")]
+            ("trim", 0),
             ("notice", 0),
             ("converter", 0),
             ("online", 0),
@@ -256,6 +260,8 @@ fn preview() {
             ("phone", 0),
             ("sharing", 0),
             ("voice", 0),
+            #[cfg(target_os = "macos")]
+            ("voicelive", 0),
             ("wifimic", 0),
             ("wificam", 0),
             ("touchpad", 0),
@@ -299,6 +305,8 @@ fn preview() {
             ("guide1", 0),
             ("guide2", 0),
             ("guide3", 0),
+            #[cfg(target_os = "macos")]
+            ("guide4", 0),
             ("recording_status", 0),
         ] {
             if let Ok(filter) = std::env::var("QUANT_PREVIEWS")
@@ -355,6 +363,7 @@ fn preview() {
                     | "phone"
                     | "sharing"
                     | "voice"
+                    | "voicelive"
                     | "narration"
                     | "instagramvideo"
                     | "instagramaudio"
@@ -427,7 +436,7 @@ fn preview() {
                 "mixer" => 66,
                 "mic" | "boost" | "high" | "listen" | "monitor" => 67,
                 "phone" | "sharing" => 68,
-                "voice" => 72,
+                "voice" | "voicelive" => 72,
                 "narration" => 83,
                 "instagramvideo" => 84,
                 "instagramaudio" => 85,
@@ -457,6 +466,8 @@ fn preview() {
                 _ => 61,
             };
             a.limiter.demo(name == "downloads");
+            #[cfg(target_os = "macos")]
+            a.voice.demo(name == "voicelive");
             if name == "limiter" { a.limiter.preview_traffic(); }
             if name.starts_with("net") { a.netcheck.demo(name == "netrun"); }
             a.mixer.stop_listening();
@@ -523,7 +534,7 @@ fn preview() {
             a.preview = None;
             a.files = Default::default();
             a.notice.clear();
-            if matches!(name, "library" | "selected" | "confirm" | "rename" | "player" | "notice") {
+            if matches!(name, "library" | "selected" | "confirm" | "rename" | "player" | "trim" | "notice") {
                 a.page = "library".into();
                 if name == "confirm" {
                     a.delete = Some(0)
@@ -531,8 +542,12 @@ fn preview() {
                 if name == "rename" {
                     a.files.rename = Some((0, "Clip 001".into()))
                 }
-                if name == "player" {
-                    a.preview = Some(media::Preview::demo())
+                if matches!(name, "player" | "trim") {
+                    a.preview = Some(media::Preview::demo());
+                    #[cfg(target_os = "macos")]
+                    {
+                        a.preview.as_mut().unwrap().trim = name == "trim";
+                    }
                 }
                 if name == "notice" {
                     a.notice = record::message(a.p.en, "missing")
@@ -687,9 +702,9 @@ fn search_input_navigation_and_clear() {
         pressed: true,
         repeat: false,
     };
-    for (small, size, lens, clear) in [
-        (true, vec2(476., 300.), 329., 350.),
-        (false, vec2(980., 660.), 672., 676.),
+    for (small, size, lens, clear, back) in [
+        (true, vec2(476., 300.), 329., 350., 151.),
+        (false, vec2(980., 660.), 672., 676., 225.),
     ] {
         let mut a = mock();
         a.p.free_size = false;
@@ -731,13 +746,22 @@ fn search_input_navigation_and_clear() {
         assert!(a.searching && a.search.is_empty());
         frame(&mut a, vec![E::Text("abc".into())]);
         assert_eq!(a.search, "abc");
-        frame(&mut a, vec![key(Key::K, Modifiers::CTRL)]);
+        frame(&mut a, vec![key(Key::K, layout::CMD)]);
         frame(&mut a, vec![E::Text("procenta".into())]);
         assert_eq!(a.search, "procenta");
         frame(&mut a, vec![key(Key::Enter, Modifiers::NONE)]);
         assert_eq!(a.page, "tool");
         assert_eq!(a.items[a.selected]["id"], "percent");
-        frame(&mut a, vec![key(Key::K, Modifiers::CTRL)]);
+        if cfg!(target_os = "macos") {
+            frame(&mut a, vec![key(Key::Escape, Modifiers::NONE)]);
+            assert!(a.page == "tools" && a.searching && a.search == "procenta");
+            frame(&mut a, vec![key(Key::Enter, Modifiers::NONE)]);
+            frame(&mut a, vec![]);
+            click(&mut a, back, y);
+            assert!(a.page == "tools" && a.searching && a.search == "procenta");
+            frame(&mut a, vec![key(Key::Enter, Modifiers::NONE)]);
+        }
+        frame(&mut a, vec![key(Key::K, layout::CMD)]);
         frame(&mut a, vec![E::Text("neexistujici".into())]);
         frame(&mut a, vec![key(Key::Enter, Modifiers::NONE)]);
         assert!(a.searching);
@@ -1724,6 +1748,7 @@ fn compact_resize_keeps_window_visible() {
     assert_eq!(size, Some(vec2(980., 660.)));
 }
 
+#[cfg(windows)]
 #[test]
 #[ignore = "Briefly shows an isolated native test window"]
 fn native_tray_resize() {
@@ -1798,6 +1823,7 @@ fn native_tray_resize() {
 
 /// Resizes a real window the way a dragged edge does. Every step must be drawn
 /// at its new size before Windows continues, so the page follows the pointer.
+#[cfg(windows)]
 #[test]
 #[ignore = "Briefly shows an isolated native test window"]
 fn native_live_resize() {
@@ -2245,6 +2271,7 @@ fn shared_checkboxes_have_independent_click_targets() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn tour_navigation() {
     let mut a = mock();
@@ -2275,6 +2302,48 @@ fn tour_navigation() {
     }
     frame(Key::Escape);
     assert!(!a.guide.open && a.p.toured && a.page == "tools");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn tour_navigation() {
+    let mut a = mock();
+    let ctx = a.a.ctx.clone();
+    a.guide.start();
+    a.p.toured = false;
+    let press = |key: Key| {
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(476., 300.))),
+            ..Default::default()
+        };
+        for pressed in [true, false] {
+            input.events.push(eframe::egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            });
+        }
+        input
+    };
+    let mut frame = |key: Key| {
+        let _ = ctx.run(press(key), |ctx| a.draw(ctx));
+        a.guide.step
+    };
+    assert_eq!(frame(Key::ArrowRight), 1);
+    assert_eq!(frame(Key::ArrowLeft), 0);
+    for step in [1, 2, 3, 4, 4] {
+        assert_eq!(frame(Key::ArrowRight), step);
+    }
+    // macOS restarts QUANT after some permissions. The guide goes on where it was.
+    assert_eq!(frame(Key::ArrowLeft), 3);
+    assert_eq!(a.p.tour, 3);
+    a.p.toured = true;
+    assert!(touring(&a.p));
+    let _ = ctx.run(press(Key::Escape), |ctx| a.draw(ctx));
+    assert!(!a.guide.open && a.p.toured && a.page == "tools");
+    assert!(!touring(&a.p));
 }
 
 /// Moves between pages with animations on. The content must fade in, the menu
@@ -2341,6 +2410,7 @@ fn motion_settles() {
 
 /// The caption style makes older Intel drivers draw the page too low. It must stay
 /// away when winit changes the window, and maximizing must still work.
+#[cfg(windows)]
 #[test]
 #[ignore = "Briefly shows an isolated native test window"]
 fn native_window_without_caption() {
@@ -2425,6 +2495,7 @@ fn native_window_without_caption() {
     .unwrap();
     assert!(seen.load(SeqCst));
 }
+
 /// Draws one state change frame by frame. `VECTRA_TEST_MOTION` names the folder
 /// that receives one strip per change, for looking at curves and overlaps.
 #[test]

@@ -4,7 +4,10 @@ fn main() {
     println!("cargo:rerun-if-changed=src/native/pulse.cpp");
     println!("cargo:rerun-if-changed=src/native/limiter.cpp");
     println!("cargo:rerun-if-changed=src/native/nvEncodeAPI.h");
+    println!("cargo:rerun-if-changed=src/macos/native");
     println!("cargo:rerun-if-changed=ui");
+    #[cfg(target_os = "macos")]
+    macos();
     #[cfg(windows)]
     {
         let mut build = cc::Build::new();
@@ -60,5 +63,40 @@ fn main() {
             .set("OriginalFilename", "QUANT.exe")
             .compile()
             .unwrap();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos() {
+    let mut build = cc::Build::new();
+    for name in ["system", "desktop", "input", "overlay", "capture", "audio", "player", "tools"] {
+        build.file(format!("src/macos/native/{name}.mm"));
+    }
+    build
+        .cpp(true)
+        .std("c++20")
+        .flag("-fobjc-arc")
+        .flag("-mmacosx-version-min=14.4")
+        .flag("-Wno-deprecated-declarations")
+        .compile("quant_native");
+    for name in [
+        "Accelerate",
+        "AppKit",
+        "ApplicationServices",
+        "AudioToolbox",
+        "AVFoundation",
+        "Carbon",
+        "CoreAudio",
+        "CoreMedia",
+        "CoreVideo",
+        "IOKit",
+        "Metal",
+        "PDFKit",
+        "QuartzCore",
+        "ScreenCaptureKit",
+        "VideoToolbox",
+        "Vision",
+    ] {
+        println!("cargo:rustc-link-lib=framework={name}");
     }
 }
