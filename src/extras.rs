@@ -54,14 +54,26 @@ fn rate(v: &str) -> Result<&str> {
 
 /// Compensates the 5 ms delay of alimiter. FFmpeg 4.4, which Ubuntu 22.04
 /// ships, does not have the option.
-pub const LATENCY: &str = if cfg!(windows) { ":latency=true" } else { "" };
+pub const LATENCY: &str = if cfg!(any(windows, target_os = "macos")) { ":latency=true" } else { "" };
+/// Some demuxers report the stream time base as fps. Avoid generating an
+/// unbounded number of frames when converting a variable-rate source.
+pub(crate) const SOURCE_FPS: &str = "fps='if(between(source_fps,1,120),source_fps,30)'";
 // Only constant filter expressions and validated numbers reach FFmpeg.
 pub fn filters(job: &Job, cmd: &mut Command) -> Result<()> {
     let v = job.option.as_str();
     if AUDIO.contains(&job.kind.as_str()) {
         let af = match job.kind.as_str() {
             "normalize" => format!("loudnorm=I=-{}:TP=-1.5:LRA=11", number(v, &[14, 16, 19])?),
-            "denoise" => format!("afftdn=nr={}:nf=-35:tn=1", number(v, &[6, 12, 20])?),
+            "denoise" => {
+                let nr = number(v, &[6, 12, 20])?;
+                if cfg!(target_os = "macos") {
+                    // At 48 kHz afftdn has 1200 samples of latency. Flush its
+                    // tail before trimming the delay so the final sound survives.
+                    format!("aresample=48000,apad=pad_len=1200,afftdn=nr={nr}:nf=-35:tn=1,atrim=start_sample=1200,asetpts=PTS-STARTPTS")
+                } else {
+                    format!("afftdn=nr={nr}:nf=-35:tn=1")
+                }
+            }
             "mono" => preset(
                 v,
                 &[
@@ -101,7 +113,12 @@ pub fn filters(job: &Job, cmd: &mut Command) -> Result<()> {
             "speed" => {
                 let r = rate(v)?;
                 cmd.args(["-af", &format!("atempo={r}")]);
-                format!("setpts=(PTS-STARTPTS)/{r}")
+                if cfg!(target_os = "macos") {
+                    // Give the last VFR frame its scaled duration.
+                    format!("setpts=(PTS-STARTPTS)/{r},{SOURCE_FPS}")
+                } else {
+                    format!("setpts=(PTS-STARTPTS)/{r}")
+                }
             }
             "fps" => format!("fps={}", number(v, &[24, 30, 50, 60])?),
             "vsize" => format!("scale=-2:{}", number(v, &[480, 720, 1080, 1440])?),

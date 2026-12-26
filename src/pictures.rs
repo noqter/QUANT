@@ -46,19 +46,17 @@ pub fn resize_need(size: f64, w: u32, h: u32, to: u32) -> f64 {
 }
 
 pub(crate) fn session(model: &Path) -> Result<Session> {
-    let mut dll = crate::engine::tool("onnxruntime.dll");
+    let dll = crate::engine::tool("onnxruntime.dll");
+    #[cfg(windows)]
+    let dll = if dll.is_absolute() {
+        dll
+    } else {
+        std::path::Path::new(&std::env::var_os("SystemRoot").ok_or("Chybí složka Windows.")?)
+            .join("System32/onnxruntime.dll")
+    };
+    #[cfg(target_os = "macos")]
     if !dll.is_absolute() {
-        #[cfg(windows)]
-        {
-            dll = std::path::Path::new(
-                &std::env::var_os("SystemRoot").ok_or("Chybí složka Windows.")?,
-            )
-            .join("System32/onnxruntime.dll");
-        }
-        #[cfg(not(windows))]
-        {
-            dll = std::path::PathBuf::from("libonnxruntime.so");
-        }
+        return Err("ONNX Runtime is missing. Install the arm64 libonnxruntime.dylib.".into());
     }
     static ENV: std::sync::OnceLock<Result<ort::environment::Environment>> =
         std::sync::OnceLock::new();
@@ -66,6 +64,7 @@ pub(crate) fn session(model: &Path) -> Result<Session> {
         .get_or_init(|| {
             ort::init_from(dll)
                 .map_err(|e| format!("ONNX Runtime není dostupný. {e}"))?
+                .with_telemetry(false)
                 .build()
                 .map_err(err)
         })
@@ -80,6 +79,10 @@ pub(crate) fn session(model: &Path) -> Result<Session> {
 }
 
 pub fn cutout(img: DynamicImage, model: &Path) -> Result<DynamicImage> {
+    #[cfg(target_os = "macos")]
+    if !model.is_file() {
+        return Err("The command-line cutout tool needs the optional u2netp.onnx model.".into());
+    }
     let mut session = session(model)?;
     const N: usize = 320;
     const AREA: usize = N * N;
@@ -170,10 +173,10 @@ pub fn qr(text: &str) -> Result<DynamicImage> {
 }
 #[test]
 fn too_much_work_is_refused_before_it_starts() {
-    let path = std::env::temp_dir().join(format!("quant-memory-{}.png", std::process::id()));
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("memory.png");
     image::RgbaImage::new(1_000, 1_000).save(&path).unwrap();
     let (fits, refused) = (read(&path, |size, _, _| 3. * size), read(&path, |_, _, _| 1e18));
-    let _ = std::fs::remove_file(&path);
     assert!(fits.is_ok());
     assert!(refused.unwrap_err().contains("paměti"));
     // A large result needs far more than a small one.
@@ -183,9 +186,9 @@ fn too_much_work_is_refused_before_it_starts() {
 }
 #[test]
 fn panoramas_over_the_old_limit_open() {
-    let path = std::env::temp_dir().join(format!("quant-panorama-{}.png", std::process::id()));
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("panorama.png");
     image::GrayImage::new(33_000, 1_600).save(&path).unwrap();
     let small = read(&path, |size, w, h| resize_need(size, w, h, 16_384)).map(|img| resize(img, 16_384));
-    let _ = std::fs::remove_file(&path);
     assert_eq!(small.unwrap().width(), 16_384);
 }

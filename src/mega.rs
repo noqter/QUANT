@@ -35,6 +35,38 @@ fn has_avif() -> bool {
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("Muxer avif"))
 }
 
+// Homebrew distributes FFmpeg with several different codec selections.
+// Prefer the existing QUANT encoders when they are present.
+#[cfg(target_os = "macos")]
+fn has_encoder(name: &str) -> bool {
+    static ENCODERS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ENCODERS.get_or_init(|| {
+        crate::engine::hidden(Command::new(tool("ffmpeg.exe")))
+            .args(["-hide_banner", "-encoders"])
+            .output()
+            .map(|v| String::from_utf8_lossy(&v.stdout).into_owned())
+            .unwrap_or_default()
+    }).lines().any(|line| line.split_whitespace().nth(1) == Some(name))
+}
+
+#[cfg(target_os = "macos")]
+fn needs_imageio(src: &Path, dir: &Path, cancel: &AtomicBool) -> Result<bool> {
+    if !has_encoder("libsvtav1") {
+        return Ok(true);
+    }
+    // Rust's enabled image codecs cannot read every valid Mega input.
+    // Probe the same stream FFmpeg maps, including PPM and TIFF sources.
+    let size = match image::image_dimensions(src) {
+        Ok(dims) => Some(dims),
+        Err(_) => crate::engine::video_fields(src, dir, cancel, "v:0", "stream=width,height")?
+            .and_then(|s| {
+                let (w, h) = s.trim().split_once(',')?;
+                Some((w.parse().ok()?, h.parse().ok()?))
+            }),
+    };
+    Ok(size.is_some_and(|(w, h)| w.saturating_mul(h) < 16))
+}
+
 pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result<PathBuf> {
     let (ext, preset) = job.option.split_once(':').ok_or("Neplatná volba.")?;
     let q = match preset {
@@ -56,6 +88,8 @@ pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result
     }
     let dest = dir.join(format!("{stem} - QUANT.{ext}"));
     let mut c = Command::new(tool("ffmpeg.exe"));
+    #[cfg(target_os = "macos")]
+    c.args(["-abort_on", "empty_output"]);
     c.args([
         "-nostdin",
         "-hide_banner",
@@ -92,6 +126,8 @@ pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result
             "flac" => "flac",
             "m4a" | "aac" => "aac",
             "opus" => "libopus",
+            #[cfg(target_os = "macos")]
+            "ogg" if !has_encoder("libvorbis") => "vorbis",
             "ogg" => "libvorbis",
             "aiff" => "pcm_s16be",
             "wma" => "wmav2",
@@ -102,6 +138,9 @@ pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result
         if !matches!(ext, "wav" | "caf" | "flac" | "aiff") {
             c.args(["-ac", "2", "-ar", "48000"]);
             if ext == "ogg" {
+                if codec == "vorbis" {
+                    c.args(["-strict", "experimental"]);
+                }
                 c.args(["-q:a", ["2", "5", "8"][q]]);
             } else if ext == "wma" {
                 c.args(["-b:a", ["64k", "128k", "192k"][q]]);
@@ -114,6 +153,26 @@ pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result
         match ext {
             "ico" => {
                 c.args(["-vf","scale=256:256:force_original_aspect_ratio=decrease,format=rgba,pad=256:256:(ow-iw)/2:(oh-ih)/2:color=black@0","-c:v","png","-f","ico"]);
+            }
+            #[cfg(target_os = "macos")]
+            "avif" if !has_encoder("libaom-av1") && needs_imageio(src, dir, cancel)? => {
+                // SVT-AV1 cannot allocate a packet for some tiny images.
+                // Use macOS ImageIO via sips, preserving the visible size.
+                let frame = dir.join("frame.png");
+                c.args(["-c:v", "png", "-pix_fmt", "rgba", "-update", "1"]).arg(&frame);
+                run(c, dir, cancel)?;
+                let mut encode = Command::new("/usr/bin/sips");
+                encode.args(["-s", "format", "avif", "-s", "formatOptions", ["55", "82", "95"][q]])
+                    .arg(&frame).arg("--out").arg(&dest);
+                run(encode, dir, cancel)?;
+                return Ok(dest);
+            }
+            #[cfg(target_os = "macos")]
+            "avif" if !has_encoder("libaom-av1") => {
+                c.args([
+                    "-c:v", "libsvtav1", "-pix_fmt", "yuv420p",
+                    "-preset", "8", "-crf", ["38", "26", "15"][q],
+                ]);
             }
             "avif" => {
                 #[cfg(not(windows))]
@@ -148,6 +207,18 @@ pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result
                     "1",
                 ]);
             }
+            #[cfg(target_os = "macos")]
+            "webp" if !has_encoder("libwebp") => {
+                // FFmpeg can decode more inputs than image. Transfer its
+                // first frame through a lossless RGBA PNG to retain alpha.
+                let frame = dir.join("frame.png");
+                c.args(["-c:v", "png", "-pix_fmt", "rgba", "-update", "1"]).arg(&frame);
+                run(c, dir, cancel)?;
+                let pixels = crate::pictures::read(&frame, |size, _, _| size * 3.)?;
+                crate::engine::check(cancel)?;
+                crate::pictures::save(pixels, &dest, ext)?;
+                return Ok(dest);
+            }
             "webp" => {
                 c.args(["-c:v", "libwebp", "-quality", ["55", "82", "95"][q]]);
             }
@@ -159,13 +230,25 @@ pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result
         let (fps, width) = [(10, 480), (15, 720), (20, 960)][q];
         c.args(["-map","0:V:0","-an","-vf",&format!("fps={fps},scale='min(iw,{width})':-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=single[p];[b][p]paletteuse=new=1"),"-loop","0"]);
     } else {
+        let pad = "pad=ceil(iw/2)*2:ceil(ih/2)*2";
+        #[cfg(target_os = "macos")]
+        let cfr;
+        // MPEG-TS cannot signal a long final held frame. Repeat it through
+        // its original end time while leaving constant-rate inputs alone.
+        #[cfg(target_os = "macos")]
+        let pad = if ext == "ts" && crate::engine::variable_rate(src, dir, cancel)? {
+            cfr = format!("{},{pad}", crate::extras::SOURCE_FPS);
+            cfr.as_str()
+        } else {
+            pad
+        };
         c.args([
             "-map",
             "0:V:0",
             "-map",
             "0:a:0?",
             "-vf",
-            "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            pad,
             "-pix_fmt",
             "yuv420p",
         ]);
@@ -184,6 +267,15 @@ pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result
                     "5",
                     "-c:a",
                     "libopus",
+                ]);
+            }
+            #[cfg(target_os = "macos")]
+            "ogv" if !has_encoder("libtheora") || !has_encoder("libvorbis") => {
+                // VP8 and Opus both have standard Ogg stream mappings.
+                c.args([
+                    "-c:v", "libvpx", "-crf", ["30", "18", "8"][q],
+                    "-b:v", ["1M", "3M", "8M"][q], "-cpu-used", "5",
+                    "-c:a", "libopus", "-b:a", rate, "-ac", "2", "-ar", "48000",
                 ]);
             }
             "ogv" => {
@@ -219,6 +311,10 @@ pub fn convert(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> Result
                     "-c:a",
                     "aac",
                 ]);
+                #[cfg(target_os = "macos")]
+                if matches!(ext, "mp4" | "mov" | "m4v" | "flv") {
+                    crate::engine::preserve_vfr(&mut c, src, dir, cancel)?;
+                }
                 if matches!(ext, "mp4" | "mov" | "m4v") {
                     c.args(["-movflags", "+faststart"]);
                 }

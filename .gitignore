@@ -61,3 +61,8 @@ tokens.json
 *.dmp
 *.gitleaks.json
 gitleaks-report.*
+
+# Local macOS builds and test runners
+.DS_Store
+__pycache__/
+*.dSYM/

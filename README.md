@@ -1,5 +1,5 @@
 <h1 align="center">QUANT</h1>
-<p align="center">Record game clips, translate chat and connect your phone.<br><b>103 tools in one Windows app.</b><br>Linux beta available.<b></b></p>
+<p align="center">Record game clips, translate chat and connect your phone.<br><b>103 tools in one Windows app.</b><br>Linux beta available. <a href="docs/macos.md">Independent macOS Alpha</a>.</p>
 
 <p align="center">
   <a href="https://github.com/noqter/QUANT/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/noqter/QUANT?style=flat-square&amp;label=Release&amp;labelColor=19191d&amp;color=60e5a0"></a>
@@ -106,6 +106,15 @@ cargo build --release --bin quant-linux
 ```
 
 See the [Linux guide](docs/linux.md) for the AppImage, the system packages each tool needs and the limits on GNOME and KDE.
+
+## macOS (independent alpha)
+
+This source tree includes a SwiftUI app for Apple silicon, using the original QUANT catalog, icons and Rust processing engine. It targets macOS 15 or newer. Some tools have a narrower scope on the Mac. See the [build guide, platform differences and test instructions](docs/macos.md).
+
+```sh
+macos/build.sh
+open dist/macos/QUANT.app
+```
 
 ## Source code
 

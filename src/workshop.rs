@@ -1,5 +1,7 @@
 use crate::engine::{Job, Result, check, err, run, tool};
 pub use crate::split::separate;
+#[cfg(target_os = "macos")]
+pub use crate::split::{check_local_models, local_model_cache};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -12,7 +14,7 @@ use std::{
 fn ff(src: &Path, dir: &Path) -> Command {
     let mut c = Command::new(tool("ffmpeg.exe"));
     c.current_dir(dir)
-        .args(["-nostdin", "-v", "error", "-y", "-i"])
+        .args(["-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file,pipe", "-i"])
         .arg(src);
     c
 }
@@ -22,6 +24,8 @@ fn probe(src: &Path, dir: &Path, cancel: &AtomicBool) -> Result<(f64, bool)> {
     .args([
         "-v",
         "error",
+        "-protocol_whitelist",
+        "file,pipe",
         "-show_entries",
         "format=duration:stream=codec_type",
         "-of",
@@ -137,8 +141,10 @@ pub(crate) fn video(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> R
             "160k",
             "-movflags",
             "+faststart",
-        ])
-        .arg(&file);
+        ]);
+        #[cfg(target_os = "macos")]
+        crate::engine::preserve_vfr(&mut c, src, dir, cancel)?;
+        c.arg(&file);
         run(c, dir, cancel)?;
         return Ok(file);
     }
@@ -195,6 +201,9 @@ pub(crate) fn video(job: &Job, dir: &Path, stem: &str, cancel: &AtomicBool) -> R
                 "-passlogfile",
                 "fit",
             ]);
+            // Both rate-control passes must use the same frame ordering.
+            #[cfg(target_os = "macos")]
+            crate::engine::preserve_vfr(&mut c, src, dir, cancel)?;
             if pass == "1" {
                 c.args(["-an", "-f", "null", "-"]);
             } else {
@@ -289,6 +298,8 @@ fn fingerprint(p: &Path, dir: &Path, cancel: &AtomicBool) -> Result<Option<Print
             c.current_dir(dir).args(["-nostdin", "-v", "error", "-y"]);
             for fraction in [0.16, 0.5, 0.84] {
                 c.args([
+                    "-protocol_whitelist",
+                    "file,pipe",
                     "-ss",
                     &format!("{:.6}", seconds * fraction),
                     "-threads",
@@ -505,5 +516,43 @@ mod tests {
             }
         }
         assert!(fingerprint(&src, dir, &cancel).unwrap().is_some());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fit_and_reframe_keep_slow_final_frames() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let cancel = AtomicBool::new(false);
+        for (file, filter) in [
+            ("first.mp4", "color=red:s=320x180:r=30:d=1"),
+            ("last.mp4", "color=blue:s=320x180:r=2:d=2"),
+        ] {
+            let mut cmd = Command::new(tool("ffmpeg.exe"));
+            cmd.current_dir(dir).args([
+                "-v", "error", "-f", "lavfi", "-i", filter, "-c:v", "libx264",
+                "-bf", "0", "-video_track_timescale", "90000", file,
+            ]);
+            run(cmd, dir, &cancel).unwrap();
+        }
+        fs::write(dir.join("frames.txt"), b"file first.mp4\nfile last.mp4\n").unwrap();
+        let mut join = Command::new(tool("ffmpeg.exe"));
+        join.current_dir(dir).args([
+            "-v", "error", "-f", "concat", "-i", "frames.txt", "-c", "copy", "source.mp4",
+        ]);
+        run(join, dir, &cancel).unwrap();
+        let src = dir.join("source.mp4");
+        let duration = probe(&src, dir, &cancel).unwrap().0;
+        assert!((duration - 3.).abs() < 0.001);
+        for (kind, option) in [("fit", "1"), ("reframe", "auto")] {
+            let job = Job {
+                kind: kind.into(),
+                source: src.to_string_lossy().into(),
+                option: option.into(),
+            };
+            let dst = video(&job, dir, "mixed-rate", &cancel).unwrap();
+            let out_duration = probe(&dst, dir, &cancel).unwrap().0;
+            assert!((out_duration - duration).abs() < 0.034, "{kind} exported {out_duration}s");
+        }
     }
 }

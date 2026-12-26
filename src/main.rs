@@ -1,4 +1,3 @@
-#![windows_subsystem = "windows"]
 mod capture;
 mod clicker;
 mod connect;

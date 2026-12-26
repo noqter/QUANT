@@ -1,0 +1,26 @@
+name: Native macOS
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check Rust targets
+        run: cargo check --locked --all-targets
+      - name: Test native engine entry point
+        run: |
+          cargo test --locked --bin quant-mac-engine
+          cargo test --locked --test mac_engine cli_
+      - name: Build a local app without packaged third-party tools
+        run: macos/build.sh
+      - name: Verify the catalog and run offline fixtures
+        run: |
+          dist/macos/QUANT.app/Contents/MacOS/QUANT --check-package
+          /usr/bin/python3 macos/test.py dist/macos/QUANT.app --only \
+            TextTests UtilityTests ColorsTests SystemToolsTests ClickerFlowTests ClickRateTests OnlineTests PrivacyTests \
+            MicrophoneTests MixerTests RecoveryTests CatalogTests
