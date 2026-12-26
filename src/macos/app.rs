@@ -488,6 +488,7 @@ impl App {
         look::apply(&a.ctx, &p.look, hwnd);
         let h = a.clone();
         mac::on_open(move || h.visible(true));
+        bar::configure(&p);
         let tray = tray(&a, p.en).ok();
         let h = a.clone();
         GlobalHotKeyEvent::set_event_handler(Some(move |ev| capture::shortcut(&h, ev)));

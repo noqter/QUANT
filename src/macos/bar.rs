@@ -29,7 +29,7 @@ pub fn init(app: &AppHandle) {
 /// The menu bar icon that the panel hangs on.
 pub fn under(tray: &tray_icon::TrayIcon) {
     if let Some(item) = tray.ns_status_item() {
-        native::under(&*item as *const _ as _)
+        native::under(&*item as *const _ as _, include_bytes!("../../ui/macos/mark.png"), read, act)
     }
 }
 pub fn configure(p: &Prefs) {
@@ -45,7 +45,7 @@ pub fn configure(p: &Prefs) {
 }
 pub fn toggle() {
     *ERROR.lock().unwrap() = "";
-    native::toggle(include_bytes!("../../ui/macos/mark.png"), read, act)
+    native::toggle()
 }
 
 /// Icon, title, what its button opens in the window, then the category and groups of the tools in it.

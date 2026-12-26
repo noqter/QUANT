@@ -236,6 +236,8 @@ static NSTimeInterval closed;
 static NSTimer *timer;
 // Counts what was sent to Rust. A page read before the last change is old.
 static NSUInteger sent;
+// Pages that are being read. The timer waits for them, or slow reads would pile up before the changes.
+static int reading;
 static NSString *shape;
 static NSScrollView *list;
 static NSMutableArray<void (^)(NSDictionary *)> *updates;
@@ -249,11 +251,13 @@ static dispatch_queue_t queue(void) {
 // Reads the page away from the main thread, because Core Audio may take a while.
 static void fetch(void (^then)(NSDictionary *next)) {
     NSUInteger at = sent;
+    reading++;
     dispatch_async(queue(), ^{
         char *raw = readPage();
         NSData *data = [NSData dataWithBytesNoCopy:raw length:strlen(raw) freeWhenDone:YES];
         NSDictionary *next = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         dispatch_async(dispatch_get_main_queue(), ^{
+            reading--;
             if (next && at == sent) then(next);
         });
     });
@@ -262,7 +266,8 @@ static void refresh(void) {
     fetch(^(NSDictionary *next) {
         // Not under an open menu or a slider that is being dragged.
         bool busy = NSEvent.pressedMouseButtons & 1 || [NSRunLoop.mainRunLoop.currentMode isEqual:NSEventTrackingRunLoopMode];
-        if (panel.isVisible && !busy) show(next, false);
+        if (!panel.isVisible) page = next;
+        else if (!busy) show(next, false);
     });
 }
 // A drag makes many values. Only the last one of a row waits for its turn.
@@ -516,7 +521,7 @@ static void (^build(QmFlat *v, NSDictionary *row))(NSDictionary *) {
 
 // What decides about the layout. The same shape only gets new values.
 static NSString *shapeOf(NSDictionary *p) {
-    NSMutableString *s = [NSMutableString stringWithFormat:@"%@|%@|%@|%d", p[@"tab"], p[@"heading"], [p[@"colors"] description], p[@"state"] != NSNull.null];
+    NSMutableString *s = [NSMutableString stringWithFormat:@"%@|%@|%@|%@|%d", p[@"tab"], p[@"heading"], [p[@"words"] description], [p[@"colors"] description], p[@"state"] != NSNull.null];
     for (NSDictionary *r in p[@"rows"]) {
         [s appendFormat:@"\n%@|%@", r[@"k"], r[@"id"] ?: @""];
         if ([r[@"k"] isEqual:@"note"]) [s appendString:r[@"title"]];
@@ -657,25 +662,44 @@ static void prepare(const uint8_t *logo, int size) {
     // A click in another app closes it, also when the panel does not have the keyboard.
     [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown handler:^(NSEvent *) { hide(); }];
 }
-// A click on the icon. `item` is the NSStatusItem.
-extern "C" void qm_bar_toggle(void *item, const uint8_t *logo, int size, QmBarRead read, QmBarAct change) {
-    if (panel.isVisible) return hide();
-    // The press on the icon has just closed it.
-    if (NSProcessInfo.processInfo.systemUptime - closed < 0.35) return;
+static void reveal(void) {
+    // For checks beside the work of the user: behind other windows, without the keyboard.
+    if (getenv("QUANT_QUIET")) {
+        panel.level = NSNormalWindowLevel - 1;
+        [panel orderBack:nil];
+    } else {
+        [panel makeKeyAndOrderFront:nil];
+    }
+    [timer invalidate];
+    timer = [NSTimer scheduledTimerWithTimeInterval:0.7 repeats:YES block:^(NSTimer *) {
+        if (!reading) refresh();
+    }];
+}
+// Once at the start, so that the first click finds a finished panel. `item` is the NSStatusItem.
+extern "C" void qm_bar_prepare(void *item, const uint8_t *logo, int size, QmBarRead read, QmBarAct change) {
     prepare(logo, size);
     status = (__bridge NSStatusItem *)item;
     readPage = read;
     act = change;
-    sent++;
     fetch(^(NSDictionary *next) {
-        show(next, true);
-        // For checks beside the work of the user: behind other windows, without the keyboard.
-        if (getenv("QUANT_QUIET")) {
-            panel.level = NSNormalWindowLevel - 1;
-            [panel orderBack:nil];
-        } else {
-            [panel makeKeyAndOrderFront:nil];
-        }
-        timer = [NSTimer scheduledTimerWithTimeInterval:0.7 repeats:YES block:^(NSTimer *) { refresh(); }];
+        if (!panel.isVisible) show(next, true);
     });
+}
+// A click on the icon.
+extern "C" void qm_bar_toggle(void) {
+    if (!panel) return;
+    if (panel.isVisible) return hide();
+    // The press on the icon has just closed it.
+    if (NSProcessInfo.processInfo.systemUptime - closed < 0.35) return;
+    if (!page) {
+        fetch(^(NSDictionary *next) {
+            show(next, true);
+            reveal();
+        });
+        return;
+    }
+    // The last page at once, because Core Audio may take a while. The new values follow.
+    show(page, true);
+    reveal();
+    refresh();
 }
