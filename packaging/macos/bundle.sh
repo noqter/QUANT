@@ -1,15 +1,17 @@
 #!/bin/sh
-# Builds target/QUANT.app. Usage: packaging/macos/bundle.sh [debug] [zip] [dmg]
+# Builds target/QUANT.app. Usage: packaging/macos/bundle.sh [debug] [universal] [zip] [dmg]
+# `universal` makes one app for Apple silicon and Intel, otherwise it is only for a Mac like this one.
 # QUANT_SIGN_IDENTITY picks the signing identity. The default is ad-hoc, for a debug build the
 # development certificate of this Mac: macOS forgets the permissions of an ad-hoc app with every build.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
-profile=release pack=
+profile=release pack= targets=
 for arg in "$@"; do
     case $arg in
         debug) profile=debug ;;
+        universal) targets="--target aarch64-apple-darwin --target x86_64-apple-darwin" ;;
         zip | dmg) pack="$pack $arg" ;;
-        *) echo "usage: $0 [debug] [zip] [dmg]" >&2; exit 2 ;;
+        *) echo "usage: $0 [debug] [universal] [zip] [dmg]" >&2; exit 2 ;;
     esac
 done
 identity=${QUANT_SIGN_IDENTITY:-}
@@ -26,12 +28,16 @@ if [ $profile = release ]; then
     # Panic messages would otherwise carry the builder's home folder.
     export RUSTFLAGS="--remap-path-prefix=$HOME=/build ${RUSTFLAGS:-}"
 fi
-(cd "$root" && ${CARGO:-cargo} build --locked $flag --bin quant-mac)
+(cd "$root" && ${CARGO:-cargo} build --locked $flag $targets --bin quant-mac)
 
 app=$target/QUANT.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/tools"
-cp "$target/$profile/quant-mac" "$app/Contents/MacOS/QUANT"
+if [ -n "$targets" ]; then
+    lipo -create -output "$app/Contents/MacOS/QUANT" "$target/aarch64-apple-darwin/$profile/quant-mac" "$target/x86_64-apple-darwin/$profile/quant-mac"
+else
+    cp "$target/$profile/quant-mac" "$app/Contents/MacOS/QUANT"
+fi
 cp "$root/packaging/macos/Info.plist" "$app/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$version" "$app/Contents/Info.plist"

@@ -4,14 +4,30 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-15
+    # GitHub often has no free Mac with Apple silicon. An Intel one also shows that QUANT works there.
+    runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Install the tools some tests run
-        run: brew install ffmpeg-full yt-dlp
+        # Homebrew has no packages for Intel Macs any more.
+        run: |
+          mkdir -p "$HOME/bin"
+          cd "$HOME/bin"
+          for name in ffmpeg ffprobe; do
+            curl --fail --silent --show-error --location --retry 3 --proto '=https' -o $name \
+              https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/$name-darwin-x64
+          done
+          shasum -a 256 -c - <<'END'
+          ebdddc936f61e14049a2d4b549a412b8a40deeff6540e58a9f2a2da9e6b18894  ffmpeg
+          fa3add0ce901f7241abe0dfc0155d958fc834aca3f8ce61f87cc712ae669c1e0  ffprobe
+          END
+          chmod +x ffmpeg ffprobe
+          pipx install yt-dlp
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Lint
         run: cargo clippy --locked --lib --bin quant-mac
       - name: Test
@@ -21,7 +37,10 @@ jobs:
       - name: Test the updater
         run: node --test ui/macos/update.test.cjs
       - name: Build the app
-        run: packaging/macos/bundle.sh zip
+        run: |
+          rustup target add aarch64-apple-darwin
+          packaging/macos/bundle.sh universal zip
+          lipo -archs target/QUANT.app/Contents/MacOS/QUANT
       - uses: actions/upload-artifact@v4
         with:
           name: QUANT-macOS

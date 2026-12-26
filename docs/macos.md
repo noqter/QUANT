@@ -20,9 +20,10 @@ open target/QUANT.app
 ```
 
 Add `debug` for a quick unoptimized build, `zip` or `dmg` for an archive with its
-SHA-256. Always name the binary when you use cargo directly
-(`cargo build --bin quant-mac`): a plain `cargo build` also tries to build the
-Windows application.
+SHA-256. `universal` makes one app for Apple silicon and Intel, after
+`rustup target add aarch64-apple-darwin x86_64-apple-darwin`. Always name the
+binary when you use cargo directly (`cargo build --bin quant-mac`): a plain
+`cargo build` also tries to build the Windows application.
 
 ### Signing
 
