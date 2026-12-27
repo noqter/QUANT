@@ -140,7 +140,8 @@ struct Camera {
         __block CIImage *image = nil;
         status = VTDecompressionSessionDecodeFrameWithOutputHandler(session, sample, 0, nullptr,
             ^(OSStatus code, VTDecodeInfoFlags flags, CVImageBufferRef buffer, CMTime, CMTime) {
-                if (code || !buffer || (flags & (kVTDecodeInfo_FrameDropped | kVTDecodeInfo_FrameInterrupted))) return;
+                // 1 << 4 is kVTDecodeInfo_FrameInterrupted, which the SDK of Xcode 16 does not know yet.
+                if (code || !buffer || (flags & (kVTDecodeInfo_FrameDropped | (1u << 4)))) return;
                 if (CVPixelBufferGetWidth(buffer) == (size_t)d.width && CVPixelBufferGetHeight(buffer) == (size_t)d.height)
                     image = [CIImage imageWithCVPixelBuffer:buffer];
             });
