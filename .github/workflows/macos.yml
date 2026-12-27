@@ -34,8 +34,8 @@ jobs:
         env:
           QUANT_QUIET: 1
         run: cargo test --locked --no-fail-fast --lib --bin quant-mac
-      - name: Test the updater
-        run: node --test ui/macos/update.test.cjs
+      - name: Test the updater and the phone camera
+        run: node --test ui/macos/update.test.cjs ui/macos/camera.test.cjs
       - name: Build the app
         run: |
           rustup target add aarch64-apple-darwin
