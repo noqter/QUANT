@@ -40,7 +40,7 @@ identifier in `packaging/macos/Info.plist`.
 
 ```sh
 QUANT_QUIET=1 cargo test --lib --bin quant-mac
-node --test ui/macos/update.test.cjs
+node --test ui/macos/update.test.cjs ui/macos/camera.test.cjs
 ```
 
 `QUANT_QUIET=1` also works with the app. It then never takes the focus and never
@@ -98,6 +98,23 @@ OCR, PDF pages and background removal use Vision and PDFKit and need nothing.
   layer.
 - **Phone tools**: the same Node.js relay and pages, in `ui/macos/` with less delay
   and without a new certificate warning for a reused link.
+
+### Virtual Camera
+
+Pair on the same Wi-Fi and tap **Start** on the phone. On a Full HD camera,
+**Auto** starts at 720p and can rise to 1080p. The numbered buttons set a
+maximum resolution. The sender aims for 30 FPS, reducing bitrate and then
+resolution when frames back up. Both devices show the codec, stream dimensions,
+frame rate and video bitrate. The Mac preview is scaled to fit the window.
+
+The phone sends H.264 over the paired HTTPS connection when WebCodecs supports
+it. VideoToolbox decodes it on the Mac. After a lost upload the phone sends
+a fresh keyframe. If H.264 remains unavailable, both devices show the reason
+for switching to adaptive JPEG. After a temporary failure the phone can retry
+H.264 once as the connection recovers. Stop and start to retry manually.
+
+In OBS, use **Copy OBS URL** to add a Browser source on the same Mac.
+The local feed stays MJPEG at the received resolution for both codecs.
 
 ## Limits
 
