@@ -105,6 +105,10 @@ impl Drop for Link {
         let _ = self.child.wait();
     }
 }
+fn mobile_page() -> String {
+    include_str!("../../ui/macos/mobile.html")
+        .replace("/*__CAMERA__*/", include_str!("../../ui/macos/camera.js"))
+}
 fn stream_desktop(
     live: Arc<AtomicBool>,
     tx: mpsc::SyncSender<V>,
@@ -237,7 +241,7 @@ impl Link {
             .into());
         }
         let (cert, key) = identity(&dir(), ip, !bookmark.is_empty())?;
-        let config = json!({"ip":ip,"bookmark":bookmark,"portal":portal,"mode":mode,"en":en,"cert":cert,"key":key,"html":include_str!("../../ui/macos/mobile.html")});
+        let config = json!({"ip":ip,"bookmark":bookmark,"portal":portal,"mode":mode,"en":en,"cert":cert,"key":key,"html":mobile_page()});
         let mut child = engine::hidden(Command::new(engine::tool("node")))
             .env_remove("NODE_OPTIONS")
             .args(["-e", include_str!("../../ui/macos/bridge.cjs")])
@@ -934,7 +938,7 @@ fn paired_loopback_only() {
     portal.extend(vec![file]);
     portal.portal_text("Here");
     let relay = portal.portal_start(folder.path().into()).unwrap();
-    let cfg = json!({"portal":relay,"ip":"127.0.0.1","en":false,"jpeg":encoded,"cert":tls.cert.pem(),"key":tls.key_pair.serialize_pem(),"html":include_str!("../../ui/macos/mobile.html"),"script":include_str!("../../ui/macos/bridge.cjs")});
+    let cfg = json!({"portal":relay,"ip":"127.0.0.1","en":false,"jpeg":encoded,"cert":tls.cert.pem(),"key":tls.key_pair.serialize_pem(),"html":mobile_page(),"script":include_str!("../../ui/macos/bridge.cjs")});
     let mut child = engine::hidden(Command::new(engine::tool("node")))
         .args(["-e", include_str!("../../ui/macos/bridge.test.cjs")])
         .stdin(Stdio::piped())

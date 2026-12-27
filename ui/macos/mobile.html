@@ -22,6 +22,9 @@ body:has(#deck:not([hidden])){background:radial-gradient(ellipse at 30% 0%,#1527
 #keys button:active{transform:scale(.94);background:#305149;color:white}
 #keys button:active span{color:white}
 #feedback{color:#78edc0;text-align:center;padding:12px}
+#quality{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
+#quality button{min-height:44px;padding:8px 0;font-size:clamp(12px,3.8vw,16px)}
+body:has(#media:not([hidden])) #status{font-size:clamp(12px,3.7vw,15px);line-height:1.55;white-space:pre-line;font-variant-numeric:tabular-nums}
 @media(prefers-reduced-motion:reduce){#keys button{transition:none}}
 </style>
 <header><strong>✥ &nbsp;QUANT</strong><button id="end"></button></header>
@@ -34,7 +37,9 @@ body:has(#deck:not([hidden])){background:radial-gradient(ellipse at 30% 0%,#1527
 <section id="deck"><h2 id="profile"></h2><div id="keys"></div><p id="feedback" role="status"></p></section>
 <section id="speaker"><button class="primary" id="listen"></button></section>
 <section id="second"><img id="display" alt=""><button id="full"></button></section>
-<section id="media"><video autoplay muted playsinline id="camera"></video><div class="row" id="quality"><button data-size="640">360p</button><button data-size="960" class="primary">540p</button><button data-size="1280">720p</button></div><button class="primary" id="run"></button><button id="flip"></button></section>
+<section id="media"><video autoplay muted playsinline id="camera"></video><div id="quality">
+<button data-size="0" class="primary">Auto</button><button data-size="640">360p</button><button data-size="960">540p</button><button data-size="1280">720p</button><button data-size="1920">1080p</button>
+</div><button class="primary" id="run"></button><button id="flip"></button></section>
 </main><script>
 'use strict';
 const api='__API__',mode='__MODE__', el=id=>document.getElementById(id), t=(cs,en)=>document.documentElement.lang==='en'?en:cs;
@@ -43,19 +48,25 @@ el('title').textContent=({deck:'QUANT Deck',portal:'QUANT Portal',speaker:'Wi-Fi
 el('end').textContent=t('Odpojit','Disconnect');
 const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
 const reusable=location.pathname.startsWith('/open/');
-let alive=true,stream,audio,processor,front=false,live=false,seqMedia=0,resolution=960;
+let alive=true,stream,audio,processor,front=false,live=false,seqMedia=0,resolution=0,cameraSender;
 let browser='';
 if(reusable)try{
  browser=localStorage.getItem('quant-device')||Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
  localStorage.setItem('quant-device',browser);
 }catch{}
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
-async function request(action,body,extra={}){
-  const res=await fetch(api+action,{method:'POST',headers:{'X-QUANT':id,...extra},body,cache:'no-store'});
+async function request(action,body,extra={},signal){
+  const res=await fetch(api+action,{method:'POST',headers:{'X-QUANT':id,...extra},body,signal,cache:'no-store'});
   if(!res.ok)throw Error(res.status);return res
 }
 function halt(){
-  live=false;
+  const clear=alive&&live&&cam;
+  live=false;cameraSender?.stop();cameraSender=null;
+  if(clear){
+    const sequence=++seqMedia;
+    request('clear',undefined,{'X-Sequence':String(sequence)}).catch(()=>{if(!live&&sequence===seqMedia)end()});
+  }
+  if(cam)video.onpause=null;
   if(alive)statusLine(t('Pozastaveno','Paused'));
   if(stream)stream.getTracks().forEach(x=>x.stop());
   if(processor)processor.disconnect();if(audio)audio.close().catch(()=>{});
@@ -222,25 +233,35 @@ el('listen').onclick=async()=>{
 };
 // Picks the size and quality of the pictures that the Wi-Fi can carry. A slow one costs detail, not motion.
 class Pace{
-  constructor(){this.steps=[[1,.73],[1,.55],[.8,.5],[.66,.5],[.5,.5],[.4,.42]];this.level=this.due=this.since=0;this.calm=2000;this.raised=-1e9;this.count(0)}
+  constructor(steps=[[1,.73],[1,.55],[.8,.5],[.66,.5],[.5,.5],[.4,.42]],wait=()=>2000){
+    this.steps=steps;this.wait=wait;this.retry=[];this.level=this.due=this.since=0;this.raised=-Infinity;this.count(0)
+  }
   count(from){this.from=from;this.all=this.late=0}
   lower(now,by=1){
-    // Better pictures were too much just now, so the next try waits longer.
-    if(now-this.raised<4000)this.calm=Math.min(30000,this.calm*2);
+    // Back off only the failed step, once. A failed Full HD probe should
+    // not delay recovery from low resolution after a connection stall.
+    const from=this.level+1;
+    if(now-this.raised<2000)this.retry[from]=Math.min(8000,2*(this.retry[from]||this.wait(from)));
+    this.raised=-Infinity;
     this.level=Math.min(this.steps.length-1,this.level+by);this.since=now;
     // The larger pictures are still on their way for a moment.
     this.count(now+600)
   }
   // Asked for each picture, 30 times a second at most. `busy`: the last ones have not arrived yet.
-  take(now,busy){
-    if(now+4<this.due)return false;
-    this.due=Math.max(this.due,now-33)+33.3;
+  take(now,busy,fresh=false,canRaise=true){
+    // True video callbacks are already limited to 30 Hz by getUserMedia.
+    // 50 ms then 16 ms is a valid pair, even when the second looks early.
+    if(!fresh&&now+4<this.due)return false;
+    this.due=fresh||now-this.due>33.3?now+33.3:this.due+33.3;
     if(now>=this.from){
       this.all++;if(busy)this.late++;
       if(this.all>=15){
         if(this.late>2)this.lower(now,this.late>8?2:1);
         else{
-          if(this.level&&now-this.since>this.calm){this.level--;this.since=this.raised=now}
+          if(canRaise&&this.level&&now-this.since>(this.retry[this.level]||this.wait(this.level))){
+            this.retry[this.level+1]=0;
+            this.level--;this.since=this.raised=now
+          }
           this.count(now)
         }
       }
@@ -248,6 +269,7 @@ class Pace{
     return !busy
   }
 }
+/*__CAMERA__*/
 const cam=mode==='wificam',video=el('camera');
 el('quality').hidden=video.hidden=el('flip').hidden=!cam;
 function rememberCamera(){
@@ -255,65 +277,56 @@ function rememberCamera(){
 }
 if(cam&&reusable)try{
  const prefs=JSON.parse(localStorage.getItem('quant-camera')||'{}');
- if([640,960,1280].includes(prefs.resolution))resolution=prefs.resolution;
+ if([0,640,960,1280,1920].includes(prefs.resolution))resolution=prefs.resolution;
  front=prefs.front===true;
  for(const x of document.querySelectorAll('[data-size]'))x.classList.toggle('primary',Number(x.dataset.size)===resolution);
 }catch{}
 for(const button of document.querySelectorAll('[data-size]'))button.onclick=()=>{
+  if(resolution===Number(button.dataset.size))return;
   resolution=Number(button.dataset.size);rememberCamera();
   for(const x of document.querySelectorAll('[data-size]'))x.classList.toggle('primary',x===button);
   if(live){halt();begin()}
 };el('flip').textContent=t('Otočit kameru','Flip camera');
 el('flip').onclick=()=>{front=!front;rememberCamera();if(live){halt();begin()}else statusLine(front?t('Přední','Front'):t('Zadní','Rear'))};
 el('run').textContent=t('Spustit','Start');
-el('run').onclick=()=>{if(live){halt();if(cam)request('clear',undefined,{'X-Sequence':String(++seqMedia)}).catch(end)}else begin()};
+el('run').onclick=()=>live?halt():begin();
+function opening(disabled){
+  el('run').disabled=disabled;
+  if(cam)for(const button of document.querySelectorAll('#flip,[data-size]'))button.disabled=disabled;
+}
 async function begin(){
-  el('run').disabled=true;
+  opening(true);
+  let current;
   try{
+    const width=resolution||1920;
     if(!navigator.mediaDevices?.getUserMedia)throw Error(t('Je nutné důvěryhodné HTTPS.','Trusted HTTPS required.'));
     if(!cam){audio=new AudioContext({sampleRate:48000});await audio.resume()}
-    const current=await navigator.mediaDevices.getUserMedia(cam?{video:{facingMode:front?'user':'environment',width:{ideal:resolution},height:{ideal:Math.round(resolution*9/16)},frameRate:{ideal:30,max:30}}}:{audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
+    current=await navigator.mediaDevices.getUserMedia(cam?{video:{facingMode:front?'user':'environment',width:{ideal:width},height:{ideal:Math.round(width*9/16)},frameRate:{ideal:30,max:30}}}:{audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
     if(!alive){current.getTracks().forEach(x=>x.stop());return}
-    stream=current;live=true;el('run').textContent='Stop';el('run').disabled=false;
+    stream=current;live=true;el('run').textContent='Stop';opening(false);
     statusLine(t('Vysílám do Macu','Streaming to Mac'));
     if(cam){
-      video.srcObject=stream;await video.play();
-      const c=document.createElement('canvas'),g=c.getContext('2d',{alpha:false}),pace=new Pace;
-      let pending=0,encoding=false,frames=0,since=performance.now(),seen=0,gap=33;
-      const draw=()=>{
-        if(!video.videoWidth||!pace.take(performance.now(),encoding||pending>=3))return;
-        encoding=true;
-        const [size,quality]=pace.steps[pace.level];
-        const s=Math.min(1,resolution*size/Math.max(video.videoWidth,video.videoHeight));
-        const w=Math.round(video.videoWidth*s),h=Math.round(video.videoHeight*s);
-        if(c.width!==w||c.height!==h){c.width=w;c.height=h}
-        g.drawImage(video,0,0,w,h);
-        c.toBlob(b=>{
-          encoding=false;
-          if(!b||stream!==current||!live)return;
-          if(b.size>630000)return pace.lower(performance.now());
-          pending++;
-          request('put',b,{'X-Sequence':String(++seqMedia)}).then(()=>{
-            if(stream!==current)return;
-            frames++;
-            const dt=performance.now()-since;
-            if(dt>=1000){statusLine(w+' × '+h+'  ·  '+Math.round(1000*frames/dt)+' FPS');frames=0;since=performance.now()}
-          }).catch(()=>{if(stream===current)end()}).finally(()=>pending--);
-        },'image/jpeg',quality)
+      const track=current.getVideoTracks()[0];
+      const active=()=>alive&&live&&stream===current;
+      function interrupted(){
+        if(!active())return;
+        halt();
+        statusLine(t('Kamera přerušena. Klepni na Spustit.','Camera interrupted. Tap Start to resume.'));
+      }
+      track.onended=interrupted;
+      if(track.readyState==='ended')return interrupted();
+      video.srcObject=current;await video.play();
+      if(!active())return;
+      // A new track may start muted. Once playback starts, an interruption
+      // must clear the Mac preview even if Safari stops animation callbacks.
+      track.onmute=interrupted;
+      video.onpause=()=>{if(video.paused)interrupted()};
+      const running=()=>{
+        if(!active())return false;
+        if(track.muted||track.readyState==='ended'||video.paused){interrupted();return false}
+        return true;
       };
-      // Safari can report only a few of the pictures of a camera. The refresh of the screen then takes over.
-      const fresh=()=>{
-        if(!alive||!live||stream!==current)return;
-        video.requestVideoFrameCallback(fresh);
-        const now=performance.now();gap+=(Math.min(500,now-seen)-gap)/5;seen=now;draw()
-      };
-      const refresh=()=>{
-        if(!alive||!live||stream!==current)return;
-        requestAnimationFrame(refresh);
-        if(gap>90||performance.now()-seen>150)draw()
-      };
-      if(video.requestVideoFrameCallback)video.requestVideoFrameCallback(fresh);
-      refresh();
+      if(running())cameraSender=startCameraSender({video,resolution,running,send:request,status:statusLine,error:end});
     }else{
       const ac=audio,source=ac.createMediaStreamSource(stream),queue=[];
       let sending=false;
@@ -349,8 +362,10 @@ async function begin(){
       }
       source.connect(processor);processor.connect(ac.destination)
     }
-  }catch(e){halt();statusLine(t('Přístup selhal · ','Access failed · ')+e.message)}
-  finally{el('run').disabled=false}
+  }catch(e){
+    if(!alive||(current&&stream!==current))return;
+    halt();opening(false);statusLine(t('Přístup selhal · ','Access failed · ')+e.message)
+  }
 }
 connect().catch(end)
 </script></html>
