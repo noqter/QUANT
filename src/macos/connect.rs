@@ -1,3 +1,5 @@
+#[path = "camera.rs"]
+mod camera;
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use layout::{green, MUTED, RED, tr};
@@ -90,8 +92,8 @@ struct Link {
     code: String,
     ready: bool,
     fingerprint: String,
-    latest: Arc<Mutex<Option<(ColorImage, u64)>>>,
-    fps: u64,
+    latest: Arc<Mutex<Option<camera::Update>>>,
+    camera_status: String,
     preview: Option<TextureHandle>,
     player: Option<voice::Player>,
 }
@@ -102,21 +104,6 @@ impl Drop for Link {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-}
-fn camera(encoded: &str) -> Option<ColorImage> {
-    let data = B64.decode(encoded).ok()?;
-    let mut reader =
-        image::ImageReader::with_format(std::io::Cursor::new(data), image::ImageFormat::Jpeg);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(1280);
-    limits.max_image_height = Some(1280);
-    limits.max_alloc = Some(24 << 20);
-    reader.limits(limits);
-    let image = reader.decode().ok()?.thumbnail(480, 360).to_rgb8();
-    Some(ColorImage::from_rgb(
-        [image.width() as _, image.height() as _],
-        &image,
-    ))
 }
 fn stream_desktop(
     live: Arc<AtomicBool>,
@@ -262,7 +249,11 @@ impl Link {
         let mut writer = child.stdin.take().unwrap();
         let reader = child.stdout.take().unwrap();
         // Old pictures are dropped early. Sound comes in many short blocks and must stay whole.
-        let (tx, rx) = mpsc::sync_channel::<V>(if mode == "speaker" { 24 } else { 3 });
+        let (tx, rx) = mpsc::sync_channel::<V>(match mode {
+            "speaker" => 24,
+            "wificam" => 6, // Five ordered decoder replies and a local OBS snapshot.
+            _ => 3,
+        });
         let (send, events) = mpsc::sync_channel(8);
         let live = Arc::new(AtomicBool::new(true));
         let active = live.clone();
@@ -281,6 +272,7 @@ impl Link {
         let audio = player.as_ref().map(|p| p.tx.clone());
         thread::spawn(move || {
             let mut ready = false;
+            let mut camera = camera::Receiver::default();
             let (commands, events) = mpsc::sync_channel(3);
             let mut deck = deck.map(|(app, config)| deck::Session {
                 app,
@@ -353,11 +345,11 @@ impl Link {
                         continue;
                     }
                     if mode == "wificam"
-                        && let Some(s) = v["jpeg"].as_str()
+                        && (v["clear"] == true || v["snapshot"] == true
+                            || v["jpeg"].is_string() || v["h264"].is_string())
                     {
-                        if let Some(img) = camera(s) {
-                            *slot.lock().unwrap() =
-                                Some((img, v["fps"].as_u64().unwrap_or_default()));
+                        if let Some(update) = camera.receive(&v, &to_node) {
+                            *slot.lock().unwrap() = Some(update);
                             ctx.request_repaint();
                         }
                         continue;
@@ -387,7 +379,7 @@ impl Link {
             ready: false,
             player,
             latest,
-            fps: 0,
+            camera_status: String::new(),
             preview: None,
         })
     }
@@ -397,13 +389,21 @@ impl Link {
         {
             return Err(e);
         }
-        if let Some((img, fps)) = self.latest.lock().unwrap().take() {
-            self.fps = fps;
-            if let Some(tex) = self.preview.as_mut() {
-                tex.set(img, TextureOptions::LINEAR)
-            } else {
-                self.preview = Some(ctx.load_texture("camera", img, TextureOptions::LINEAR))
+        let update = self.latest.lock().unwrap().take();
+        match update {
+            Some(camera::Update::Frame(img, status)) => {
+                self.camera_status = status;
+                if let Some(tex) = self.preview.as_mut() {
+                    tex.set(img, TextureOptions::LINEAR)
+                } else {
+                    self.preview = Some(ctx.load_texture("camera", img, TextureOptions::LINEAR))
+                }
             }
+            Some(camera::Update::Clear) => {
+                self.preview = None;
+                self.camera_status.clear();
+            }
+            None => {}
         }
         while let Ok(ev) = self.events.try_recv() {
             match ev {
@@ -431,9 +431,6 @@ impl Link {
                     if v["ready"] == true {
                         self.ready = true;
                         self.qr = None
-                    }
-                    if v["clear"] == true {
-                        self.preview = None;
                     }
                 }
             }
@@ -675,11 +672,10 @@ impl Panel {
                         ui.ctx().copy_text(link.obs.clone());
                     }
                     if let Some(tex) = &link.preview {
-                        if link.fps > 0 {
-                            ui.colored_label(green(), format!("{} FPS", link.fps));
-                        }
+                        ui.colored_label(green(), &link.camera_status);
                         let sz = tex.size_vec2();
-                        ui.image((tex.id(), sz * (width / sz.x).min(1.)));
+                        let scale = (width / sz.x).min(360. / sz.y).min(1.);
+                        ui.vertical_centered(|ui| ui.image((tex.id(), sz * scale)));
                     }
                 }
                 ui.label(description);
@@ -930,7 +926,7 @@ fn paired_loopback_only() {
         .encode_image(&image::RgbImage::new(32, 32))
         .unwrap();
     let encoded = B64.encode(jpeg);
-    assert!(camera(&encoded).is_some());
+
     let folder = tempfile::tempdir().unwrap();
     let mut portal = phone::Panel::default();
     let file = folder.path().join("from.txt");
