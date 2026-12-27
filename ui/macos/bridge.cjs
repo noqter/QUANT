@@ -7,19 +7,39 @@ let config, client, code, approved=false, last=Date.now(), frame, text='', obs='
 const route = '/' + crypto.randomBytes(20).toString('base64url') + '/';
 let listener=null,held=null;
 function changed(){revision++;held?.(true)}
-const watchers=new Set();
-let latest=0,frames=0,since=Date.now(),fps=0;
+const watchers=new Set(),snapshots=new Set();
+let latest=0,shown=0,generation=0,jpegStats,snapshotTimer;
 function publish(image){
   frame=image;
-  const now=Date.now();
-  if(++frames && now-since>=1000){fps=Math.round(1000*frames/(now-since));frames=0;since=now}
+  finishSnapshots(image);
   for(const res of watchers){
     if(res.writableNeedDrain||res.destroyed)continue;
     res.write('--quantframe\r\nContent-Type: image/jpeg\r\nContent-Length: '+image.length+'\r\n\r\n');
     res.write(image);res.write('\r\n');
   }
-  if(process.stdout.writableLength<100000&&now-(receive.sent||0)>=30){
-    send({jpeg:image.toString('base64'),fps});receive.sent=now
+}
+const fallbackReasons=new Set(['unavailable','probe','frame','encode','format','decode','upload','timeout','size']);
+function publishJpeg(image,reason){
+  publish(image);
+  const now=performance.now();
+  // The first arrival after a pause starts a fresh interval. It is not a
+  // complete frame interval and the idle time is not part of this sample.
+  if(!jpegStats||now-jpegStats.last>2000){
+    jpegStats={since:now,frames:0,bytes:0,fps:0,kbps:0};
+  }else{
+    jpegStats.frames++;jpegStats.bytes+=image.length;
+  }
+  const s=jpegStats;
+  s.last=now;
+  const dt=now-s.since;
+  if(dt>=1000){
+    s.fps=Math.round(1000*s.frames/dt);s.kbps=Math.round(8*s.bytes/dt);
+    s.frames=s.bytes=0;s.since=now;
+  }
+  // The phone paces capture. Wi-Fi can deliver two frames very close together.
+  if(process.stdout.writableLength<100000){
+    const fallback=fallbackReasons.has(reason)?reason:undefined;
+    send({jpeg:image.toString('base64'),fps:s.fps,kbps:s.kbps,fallback});
   }
 }
 const limits = { deck:512, portal:0, speaker:0,  wificam:640000, wifimic:16384, clipboard:65536, second:0, touchpad:2048 };
@@ -30,6 +50,121 @@ function head(res, status, type){
 }
 function reply(res, status, data='', type='text/plain; charset=utf-8'){
   head(res,status,type);res.end(data);
+}
+// With only a Mac preview the decoder keeps its latest image in memory.
+// Share one on-demand conversion among concurrent local /frame requests.
+function snapshot(res){
+  if(frame)return reply(res,200,frame,'image/jpeg');
+  if(!shown)return reply(res,204);
+  if(snapshots.size>=6)return reply(res,429);
+  snapshots.add(res);res.on('close',()=>snapshots.delete(res));
+  if(snapshotTimer)return;
+  snapshotTimer=setTimeout(()=>finishSnapshots(null),1000);
+  send({snapshot:true});
+}
+function finishSnapshots(image){
+  if(!snapshotTimer)return;
+  clearTimeout(snapshotTimer);snapshotTimer=null;
+  for(const res of snapshots){
+    if(!res.destroyed)image?reply(res,200,image,'image/jpeg'):reply(res,204);
+  }
+  snapshots.clear();
+}
+function decodedJpeg(msg){
+  const image=typeof msg.jpeg==='string'?Buffer.from(msg.jpeg,'base64'):null;
+  return image&&image.length>=4&&image.readUInt16BE()===0xffd8?image:null;
+}
+function decodedSnapshot(msg){
+  if(!snapshotTimer)return;
+  if(msg.snapshot===0)return finishSnapshots(null);
+  if(msg.snapshot!==shown)return;
+  frame=decodedJpeg(msg);
+  finishSnapshots(frame);
+}
+// One sequence covers JPEG, H.264 and clear. Count uploads and outstanding
+// decoder replies against the same five-frame window as the phone.
+const video=new Map();
+let decoding=false;
+function finishVideo(job,status){
+  video.delete(job.seq);
+  clearTimeout(job.timeout);clearTimeout(job.gap);
+  if(!job.res.destroyed)reply(job.res,status);
+}
+function resetVideo(seq,status=409){
+  latest=seq;decoding=false;shown=0;
+  finishSnapshots(null);
+  for(const job of video.values())if(job.seq<=seq)finishVideo(job,status);
+}
+function relayVideo(){
+  while(true){
+    const job=video.get(latest+1);
+    if(!job?.data)return;
+    const {seq,key,data}=job;
+    if(!key&&!decoding)return finishVideo(job,409);
+    // Let the pipe drain within the existing request deadline. Dropping a
+    // single reference here would make the rest of the sequence unusable.
+    if(process.stdout.writableLength>1048576)return;
+    latest=seq;decoding=true;jpegStats=null;
+    job.sent=true;job.data=null;job.obs=watchers.size>0;clearTimeout(job.gap);
+    send({h264:data.toString('base64'),seq,key,obs:job.obs});
+  }
+}
+process.stdout.on('drain',relayVideo);
+function receiveVideo(req,res){
+  const raw=req.headers['x-sequence'],seq=Number(raw),flag=req.headers['x-key'];
+  if(!Number.isSafeInteger(seq)||seq<1||String(seq)!==raw||(flag!=='0'&&flag!=='1'))return reply(res,400);
+  const reset=req.headers['x-reset'];
+  if(reset!==undefined&&(reset!=='1'||flag!=='1'))return reply(res,400);
+  if(seq<=latest||video.has(seq))return reply(res,409);
+  const limit=Number(req.headers['content-length']??limits.wificam);
+  if(limit>limits.wificam)return reply(res,413);
+  // Recovery starts a new independently decodable sequence. Make room before
+  // reading its body, retaining any newer requests that arrived out of order.
+  if(video.size>=5&&(!reset||seq<Math.min(...video.keys())))return reply(res,429);
+  if(reset)resetVideo(seq-1);
+  const job={seq,key:flag==='1',res};
+  video.set(seq,job);
+  const fail=status=>{
+    if(video.get(seq)!==job)return;
+    // A failed reference also invalidates its dependent frames in the decoder.
+    if(job.sent)resetVideo(latest,status);
+    else finishVideo(job,status);
+  };
+  job.timeout=setTimeout(()=>fail(504),1250);
+  res.on('close',()=>fail(409));
+  // Keep the allocation bounded even for a request split into tiny chunks.
+  const buffer=Buffer.allocUnsafe(limit);let size=0;
+  req.on('data',b=>{
+    if(video.get(seq)!==job)return;
+    if(size+b.length>limit)return fail(413);
+    b.copy(buffer,size);size+=b.length;
+  });
+  req.on('end',()=>{
+    if(video.get(seq)!==job)return;
+    const data=buffer.subarray(0,size);
+    // Native decoding validates the NAL units. Reject non-Annex B input here.
+    if(size<4||(data.readUIntBE(0,3)!==1&&!(size>4&&data.readUInt32BE()===1)))return fail(400);
+    job.data=data;
+    // Give earlier POSTs time to arrive. Only a keyframe can bridge a gap.
+    if(job.key&&seq>latest+1)job.gap=setTimeout(()=>{
+      resetVideo(seq-1);relayVideo();
+    },180);
+    relayVideo();
+  });
+}
+function decodedVideo(msg){
+  const job=video.get(msg.decoded);
+  if(!job?.sent)return;
+  if(job.obs){
+    const image=decodedJpeg(msg);
+    if(!image)return resetVideo(latest,415);
+    publish(image);
+  }else{
+    if(msg.ok!==true)return resetVideo(latest,415);
+    frame=null;
+  }
+  shown=job.seq;
+  finishVideo(job,200);
 }
 let tick=0,hits=0,entry,revision=0,deck=null;
 const portalPath=route+'p/'+crypto.randomBytes(24).toString('hex')+'/';
@@ -105,10 +240,15 @@ function receive(req,res){
     return
   }
   if(action==='ping')return done(200);
+  if(action==='video'&&mode==='wificam')return receiveVideo(req,res);
   if(action==='clear'&&mode==='wificam'){
-    latest=Math.max(latest,Number(req.headers['x-sequence'])||0);frame=null;
+    const raw=req.headers['x-sequence'];
+    const seq=Number(raw??Math.max(latest,...video.keys()));
+    if(!Number.isSafeInteger(seq)||(raw!==undefined&&seq<=latest))return done(200);
+    resetVideo(seq);jpegStats=null;frame=null;generation++;
     for(const res of watchers)res.end();
-    send({clear:true});return done(200)
+    watchers.clear();
+    send({clear:true});relayVideo();return done(200)
   }
   if(action!=='put'||(mode==='second'||mode==='speaker'))return done(404);
   const max=limits[mode],chunks=[];let n=0;
@@ -126,7 +266,7 @@ function receive(req,res){
     else if(mode==='wificam'){
       if(n<4||b.readUInt16BE()!==0xffd8)return done(400);
       const seq=Number(req.headers['x-sequence']||latest+1);
-      if(Number.isSafeInteger(seq)&&seq>latest){latest=seq;publish(b)}
+      if(Number.isSafeInteger(seq)&&seq>latest){resetVideo(seq);publishJpeg(b,req.headers['x-fallback']);relayVideo()}
     }else if(mode==='wifimic'){
       if(n%2!==0)return done(400);
       send({pcm:b.toString('base64')});
@@ -137,6 +277,30 @@ function receive(req,res){
     done(200);
   });
 }
+// A flip can stop and restart the camera between status polls. Reconnect
+// even if the old response ended cleanly and the image still has its src.
+const obsPage=`<!doctype html>
+<style>body{background:black;margin:0}img{width:100%;height:100%;object-fit:contain;position:fixed;inset:0}</style>
+<img alt=""><script>
+const img=document.querySelector("img");
+let generation;
+const disconnect=()=>img.removeAttribute("src");
+img.onerror=disconnect;
+async function poll(){
+  try{
+    const r=await fetch(location.pathname+"/status");
+    const current=r.headers.get("X-Generation");
+    if(r.status!==200)disconnect();
+    else if(current!==generation||!img.hasAttribute("src")){
+      disconnect();
+      img.src=location.pathname+"/stream";
+    }
+    generation=current;
+  }catch{disconnect()}
+  setTimeout(poll,750);
+}
+poll();
+</script>`;
 function start(){
   const {ip,cert,key,mode}=config;
   if(!Object.hasOwn(limits,mode))process.exit(1);
@@ -154,15 +318,18 @@ function start(){
   const view='/'+crypto.randomBytes(24).toString('hex');
   const local=http.createServer((req,res)=>{
     if(req.headers.host!=='127.0.0.1:'+local.address().port||req.method!=='GET')return reply(res,404);
-    if(req.url===view)return reply(res,200,'<!doctype html><style>body{background:black;margin:0}img{width:100%;height:100%;object-fit:contain;position:fixed;inset:0}</style><img alt=""><script>const img=document.querySelector("img");function connect(){img.src=location.pathname+"/stream"}img.onerror=()=>{img.removeAttribute("src");setTimeout(connect,900)};connect();setInterval(async()=>{try{const r=await fetch(location.pathname+"/status");if(r.status===204){img.removeAttribute("src")}else if(!img.hasAttribute("src")){connect()}}catch{img.removeAttribute("src")}},750)</script>','text/html');
-    if(req.url===view+'/status')return reply(res,frame?200:204);
+    if(req.url===view)return reply(res,200,obsPage,'text/html');
+    if(req.url===view+'/status'){
+      res.setHeader('X-Generation',String(generation));
+      return reply(res,frame||shown?200:204);
+    }
     if(req.url===view+'/stream'){
       if(watchers.size>=6)return reply(res,429);
       res.writeHead(200,{'Content-Type':'multipart/x-mixed-replace; boundary=quantframe','Cache-Control':'no-store'});
       res.flushHeaders();
       watchers.add(res);res.on('close',()=>watchers.delete(res));return;
     }
-    if(req.url===view+'/frame')return frame?reply(res,200,frame,'image/jpeg'):reply(res,204);
+    if(req.url===view+'/frame')return snapshot(res);
     reply(res,404);
   });
   local.listen(0,'127.0.0.1',()=>{obs='http://127.0.0.1:'+local.address().port+view;listen()});
@@ -171,6 +338,8 @@ lines.on('line',line=>{
   const msg=JSON.parse(line);
   if(!config){config=msg;start();return}
   if(client&&msg.allow===code){approved=true;last=Date.now();send({ready:true})}
+  if(approved&&config.mode==='wificam'&&msg.decoded!==undefined)decodedVideo(msg);
+  if(approved&&config.mode==='wificam'&&msg.snapshot!==undefined)decodedSnapshot(msg);
   if(approved&&msg.deck){deck=msg.deck;changed()}
   // 200 ms at most wait here for a slow Wi-Fi. Older sound would only add delay.
   if(approved&&msg.sound&&listener&&listener.writableLength<38400)listener.write(Buffer.from(msg.sound,'base64'));
