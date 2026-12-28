@@ -120,10 +120,53 @@ enum Screen {
     New,
     Existing(u32),
 }
+/// Longer side of the picture. The last one has all the pixels of a new display.
+const SIZES: [u32; 4] = [960, 1440, 1920, 2560];
+const SHARP: u32 = SIZES[SIZES.len() - 1];
+/// Picks the sharpest picture that still moves smoothly on this Wi-Fi, phone and Mac.
+struct Pace {
+    level: usize,
+    /// Milliseconds the Mac needed for the last picture.
+    made: u64,
+    count: u32,
+    slow: u32,
+    fast: u32,
+    wait: Duration,
+    hold: std::time::Instant,
+}
+impl Pace {
+    fn new(now: std::time::Instant) -> Self {
+        Self { level: 1, made: 0, count: 0, slow: 0, fast: 0, wait: Duration::from_secs(2), hold: now }
+    }
+    /// The phone was ready for another picture `took` milliseconds after one of this size left.
+    fn feed(&mut self, size: u32, took: u64, now: std::time::Instant) {
+        if size != SIZES[self.level] {
+            return;
+        }
+        let ms = took.max(self.made);
+        self.count += 1;
+        self.slow += u32::from(ms > 60);
+        self.fast += u32::from(ms < 40);
+        // Counted and not averaged: a phone that was locked for a while gives one huge number.
+        if self.count < 10 {
+            return;
+        }
+        if self.slow >= 5 && self.level > 0 {
+            self.level -= 1;
+            // Each step down makes the next try upwards wait longer.
+            self.hold = now + self.wait;
+            self.wait = (self.wait * 2).min(Duration::from_secs(30));
+        } else if self.fast >= 8 && self.level + 1 < SIZES.len() && now >= self.hold {
+            self.level += 1;
+        }
+        (self.count, self.slow, self.fast) = (0, 0, 0);
+    }
+}
 fn stream_desktop(
     live: Arc<AtomicBool>,
     tx: mpsc::SyncSender<V>,
     screen: Option<Screen>,
+    pace: Arc<Mutex<Pace>>,
     en: bool,
     events: mpsc::SyncSender<Event>,
 ) {
@@ -149,15 +192,21 @@ fn stream_desktop(
             _ => None,
         };
         let mut seen = std::time::Instant::now();
+        let mut changed = seen;
+        let mut sharp = false;
         while live.load(SeqCst) {
             let begin = std::time::Instant::now();
             if let Some(id) = id {
                 // Found again for each picture: the display can move or change its resolution.
-                let Some(img) = mac::displays()
-                    .iter()
-                    .find(|d| d.id == id)
-                    .and_then(|d| mac::grab(id, d.rect, 1440, true))
-                else {
+                let shot = |size| {
+                    let img = mac::displays()
+                        .iter()
+                        .find(|d| d.id == id)
+                        .and_then(|d| mac::grab(id, d.rect, size, true))?;
+                    Some(image::DynamicImage::ImageRgba8(img).into_rgb8())
+                };
+                let size = SIZES[pace.lock().unwrap().level];
+                let Some(img) = shot(size) else {
                     // A new display or resolution takes a moment.
                     if seen.elapsed() > Duration::from_secs(5) {
                         let _ = events.try_send(Event::Error("Display unavailable".into()));
@@ -167,18 +216,27 @@ fn stream_desktop(
                     continue;
                 };
                 seen = std::time::Instant::now();
-                let img = image::DynamicImage::ImageRgba8(img).into_rgb8();
+                let send = |img: &image::RgbImage, size: u32| {
+                    let mut jpeg = Vec::new();
+                    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 72)
+                        .encode_image(img)
+                        .is_ok()
+                        && tx.try_send(json!({"frame":B64.encode(jpeg),"size":size})).is_ok()
+                };
                 if previous.as_ref() == Some(&img) {
+                    // A still picture gets all its pixels, whatever the Wi-Fi. A blinking text
+                    // cursor changes it sooner than this, so the sharpness does not pulse.
+                    if !sharp && size < SHARP && changed.elapsed() > Duration::from_millis(700) {
+                        sharp = shot(SHARP).is_some_and(|img| send(&img, SHARP));
+                    }
                     thread::sleep(Duration::from_millis(50));
                     continue;
                 }
-                let mut jpeg = Vec::new();
-                if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 72)
-                    .encode_image(&img)
-                    .is_ok()
-                    && tx.try_send(json!({"frame":B64.encode(jpeg)})).is_ok()
-                {
+                if send(&img, size) {
                     previous = Some(img);
+                    changed = std::time::Instant::now();
+                    sharp = false;
+                    pace.lock().unwrap().made = begin.elapsed().as_millis() as _;
                 }
                 thread::sleep(Duration::from_millis(33).saturating_sub(begin.elapsed()));
             } else {
@@ -309,6 +367,7 @@ impl Link {
         let slot = latest.clone();
         let to_node = tx.clone();
         let mode = mode.to_owned();
+        let pace = Arc::new(Mutex::new(Pace::new(std::time::Instant::now())));
         let audio = player.as_ref().map(|p| p.tx.clone());
         thread::spawn(move || {
             let mut ready = false;
@@ -349,10 +408,14 @@ impl Link {
                         });
                     }
                     if matches!(mode.as_str(), "second" | "clipboard") {
-                        stream_desktop(active.clone(), to_node.clone(), screen, en, send.clone());
+                        stream_desktop(active.clone(), to_node.clone(), screen, pace.clone(), en, send.clone());
                     }
                 }
                 if ready {
+                    if let (Some(took), Some(size)) = (v["took"].as_u64(), v["size"].as_u64()) {
+                        pace.lock().unwrap().feed(size as _, took, std::time::Instant::now());
+                        continue;
+                    }
                     if mode == "deck" && v["deck"].is_object() {
                         let _ = commands.try_send(v["deck"].clone());
                         continue;
@@ -949,6 +1012,45 @@ fn allowed_controls_only() {
 }
 
 #[test]
+fn the_picture_is_as_sharp_as_the_wifi_allows() {
+    let mut now = std::time::Instant::now();
+    let mut pace = Pace::new(now);
+    // JPEG sizes of a desktop, measured. `speed` is in kB per millisecond. Returns the changes of size.
+    let mut run = |pace: &mut Pace, speed: f64, seconds: u64| {
+        let (end, mut changes) = (now + Duration::from_secs(seconds), 0);
+        while now < end {
+            let level = pace.level;
+            let took = 8 + ([55., 94., 145., 221.][level] / speed) as u64;
+            now += Duration::from_millis(took.max(33));
+            pace.feed(SIZES[level], took, now);
+            changes += u32::from(pace.level != level);
+        }
+        changes
+    };
+    // 160 Mbit/s carries all the pixels, 16 Mbit/s about 25 small pictures a second.
+    assert_eq!(run(&mut pace, 20., 5), 2);
+    assert_eq!(SIZES[pace.level], 2560);
+    run(&mut pace, 2., 5);
+    assert_eq!(SIZES[pace.level], 1440);
+    // It does not keep jumping between two sizes, and recovers with the Wi-Fi.
+    assert!(run(&mut pace, 2., 60) <= 8);
+    run(&mut pace, 20., 40);
+    assert_eq!(SIZES[pace.level], 2560);
+    // One long break of the phone and a sharp still picture change nothing.
+    pace.feed(2560, 90_000, std::time::Instant::now());
+    run(&mut pace, 20., 2);
+    assert_eq!(SIZES[pace.level], 2560);
+    // A slow Mac counts too.
+    pace.level = 3;
+    pace.made = 80;
+    run(&mut pace, 20., 2);
+    assert!(pace.level < 3);
+    pace.level = 0;
+    (0..50).for_each(|_| pace.feed(SHARP, 5, now));
+    assert_eq!(pace.level, 0);
+}
+
+#[test]
 #[ignore = "Adds a real display for a few seconds"]
 fn a_new_display_reaches_the_phone() {
     assert!(mac::allowed(mac::Permission::Screen, false), "no Screen Recording permission");
@@ -956,7 +1058,8 @@ fn a_new_display_reaches_the_phone() {
     let live = Arc::new(AtomicBool::new(true));
     let (tx, frames) = mpsc::sync_channel(3);
     let (send, events) = mpsc::sync_channel(8);
-    stream_desktop(live.clone(), tx, Some(Screen::New), true, send);
+    let pace = Arc::new(Mutex::new(Pace::new(std::time::Instant::now())));
+    stream_desktop(live.clone(), tx, Some(Screen::New), pace, true, send);
     let frame = frames.recv_timeout(Duration::from_secs(8)).unwrap();
     assert!(events.try_recv().is_err());
     assert_eq!(mac::displays().len(), before + 1);

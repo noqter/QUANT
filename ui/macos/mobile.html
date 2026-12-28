@@ -177,8 +177,9 @@ async function connect(){
       const image=await createImageBitmap(await r.blob()).catch(()=>null),view=el('display');
       if(!image)continue;
       if(!alive)return image.close();
-      if(view.width!==image.width||view.height!==image.height){view.width=image.width;view.height=image.height}
-      view.getContext('2d').drawImage(image,0,0);image.close();
+      // The Mac changes the size with the speed of the Wi-Fi. Only a sharper picture or another shape resizes the canvas.
+      if(image.width>view.width||Math.abs(image.width/image.height-view.width/view.height)>.01){view.width=image.width;view.height=image.height}
+      view.getContext('2d').drawImage(image,0,0,view.width,view.height);image.close();
       if(!view.requestFullscreen&&view.captureStream&&!film.srcObject){
         film.srcObject=view.captureStream();film.play().catch(()=>{});
         // A tap in the full screen or leaving it pauses the video. A live picture must go on.

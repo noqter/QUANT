@@ -92,9 +92,10 @@ async function exercise(cfg,mode){
       const second=get('listen');assert.equal((await heard).toString(),'abcdef');
       second.catch(()=>{});
     }else if(mode==='second'){
-      await get('put','',404);write({frame:'YWJj'});await read();
+      await get('put','',404);write({frame:'YWJj',size:1440});await read();
       assert.equal((await get('get')).toString(),'abc');
-      await get('get','',204,undefined,undefined,{'X-Revision':revision});
+      const again=get('get','',204,undefined,undefined,{'X-Revision':revision}),pace=await next();
+      assert(pace.size===1440&&pace.took>=0&&pace.took<5000);await again;
     }else if(mode==='wificam'){
       const jpg=Buffer.from(cfg.jpeg,'base64');
       await cameraVideo(get,next,write,read,obs,jpg);

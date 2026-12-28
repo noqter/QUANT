@@ -166,7 +166,7 @@ function decodedVideo(msg){
   shown=job.seq;
   finishVideo(job,200);
 }
-let tick=0,hits=0,entry,revision=0,deck=null;
+let tick=0,hits=0,entry,revision=0,deck=null,size=0,sent=null;
 const portalPath=route+'p/'+crypto.randomBytes(24).toString('hex')+'/';
 function portal(req,res){
   const suffix=req.url.slice(portalPath.length);
@@ -226,8 +226,12 @@ function receive(req,res){
     return res.on('close',()=>{if(listener===res)listener=null})
   }
   if(action==='get'&&(mode==='second'||mode==='clipboard'||mode==='deck')){
+    // The phone is back for the next picture. How long the last one took tells the Mac which size fits.
+    if(sent&&req.headers['x-revision']===sent.revision)send({took:Math.round(performance.now()-sent.at),size:sent.size});
+    sent=null;
     const answer=()=>{
       res.setHeader('X-Revision',String(revision));
+      if(mode==='second'&&frame)sent={revision:String(revision),at:performance.now(),size};
       if(mode==='deck')return done(200,JSON.stringify(deck),'application/json');
       if(mode==='clipboard')return done(200,text);
       return frame?done(200,frame,'image/jpeg'):done(204)
@@ -343,7 +347,7 @@ lines.on('line',line=>{
   if(approved&&msg.deck){deck=msg.deck;changed()}
   // 200 ms at most wait here for a slow Wi-Fi. Older sound would only add delay.
   if(approved&&msg.sound&&listener&&listener.writableLength<38400)listener.write(Buffer.from(msg.sound,'base64'));
-  if(approved&&msg.frame){frame=Buffer.from(msg.frame,'base64');changed()}
+  if(approved&&msg.frame){frame=Buffer.from(msg.frame,'base64');size=msg.size;changed()}
   if(approved&&typeof msg.text==='string'){text=msg.text;changed()}
 });
 lines.on('close',()=>process.exit());
