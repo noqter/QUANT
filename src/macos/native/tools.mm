@@ -127,6 +127,53 @@ extern "C" char *qm_bundle(const char *path) {
     }
 }
 
+// ---- Virtual display ----
+
+// CGVirtualDisplay is a private class of CoreGraphics without entitlements. The display lives as
+// long as the object, so macOS removes it when QUANT ends.
+@interface NSObject (QmVirtualDisplay)
+- (instancetype)initWithWidth:(uint32_t)width height:(uint32_t)height refreshRate:(double)rate;
+- (instancetype)initWithDescriptor:(id)descriptor;
+- (BOOL)applySettings:(id)settings;
+@end
+
+// Returns null when macOS refuses. qm_display_remove takes the result back.
+extern "C" void *qm_display_add(uint32_t *id) {
+    @autoreleasepool {
+        Class display = NSClassFromString(@"CGVirtualDisplay"), mode = NSClassFromString(@"CGVirtualDisplayMode");
+        NSObject *about = [NSClassFromString(@"CGVirtualDisplayDescriptor") new];
+        NSObject *settings = [NSClassFromString(@"CGVirtualDisplaySettings") new];
+        if (!display || !mode || !about || !settings) return nullptr;
+        @try {
+            [about setValue:dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0) forKey:@"queue"];
+            [about setValue:@"QUANT" forKey:@"name"];
+            // macOS remembers the arrangement and resolution by these three numbers.
+            [about setValue:@0x5154 forKey:@"vendorID"];
+            [about setValue:@2 forKey:@"productID"];
+            [about setValue:@1 forKey:@"serialNum"];
+            [about setValue:@3840 forKey:@"maxPixelsWide"];
+            [about setValue:@2160 forKey:@"maxPixelsHigh"];
+            [about setValue:[NSValue valueWithSize:NSMakeSize(300, 169)] forKey:@"sizeInMillimeters"];
+            [settings setValue:@1 forKey:@"hiDPI"];
+            // The second one has the shape of a phone.
+            [settings setValue:@[
+                [[mode alloc] initWithWidth:1280 height:720 refreshRate:60],
+                [[mode alloc] initWithWidth:1560 height:720 refreshRate:60],
+                [[mode alloc] initWithWidth:1920 height:1080 refreshRate:60],
+            ]
+                        forKey:@"modes"];
+            NSObject *made = [[display alloc] initWithDescriptor:about];
+            if (!made || ![made applySettings:settings]) return nullptr;
+            *id = [[made valueForKey:@"displayID"] unsignedIntValue];
+            return *id ? (void *)CFBridgingRetain(made) : nullptr;
+        } @catch (NSException *) {
+            return nullptr;
+        }
+    }
+}
+// CFRelease and not a bridged release, which can wait for the autorelease pool of the thread.
+extern "C" void qm_display_remove(void *display) { CFRelease(display); }
+
 // ---- Network ----
 
 // Local ports of the TCP and UDP sockets of a process.

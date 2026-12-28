@@ -37,7 +37,7 @@ pub fn grab(area: RECT, limit: u32) -> Result<image::RgbImage> {
                 && area.bottom <= d.rect.bottom
         })
         .ok_or("Display unavailable")?;
-    let img = mac::grab(display.id, area, limit).ok_or("Display capture failed")?;
+    let img = mac::grab(display.id, area, limit, false).ok_or("Display capture failed")?;
     Ok(image::DynamicImage::ImageRgba8(img).into_rgb8())
 }
 fn recognize(img: &image::RgbImage, lang: &str) -> Result<String> {

@@ -108,30 +108,66 @@ impl Drop for Link {
 fn mobile_page() -> String {
     include_str!("../../ui/macos/mobile.html")
         .replace("/*__CAMERA__*/", include_str!("../../ui/macos/camera.js"))
+        // Inside the page: iOS would load an icon file separately and refuse the certificate.
+        .replace(
+            "__ICON__",
+            &format!("data:image/png;base64,{}", B64.encode(include_bytes!("../../ui/macos/icon.png"))),
+        )
+}
+#[derive(Clone, Copy)]
+enum Screen {
+    /// Added to macOS for this session only.
+    New,
+    Existing(u32),
 }
 fn stream_desktop(
     live: Arc<AtomicBool>,
     tx: mpsc::SyncSender<V>,
-    screen: Option<RECT>,
+    screen: Option<Screen>,
+    en: bool,
     events: mpsc::SyncSender<Event>,
 ) {
     thread::spawn(move || {
         let mut last = String::new();
         let mut previous = None;
         let mut copies = None;
+        let added = matches!(screen, Some(Screen::New)).then(mac::VirtualDisplay::new);
+        let id = match (screen, &added) {
+            (Some(Screen::Existing(id)), _) => Some(id),
+            (_, Some(Some(display))) => Some(display.id),
+            (_, Some(None)) => {
+                let _ = events.try_send(Event::Error(
+                    tr(
+                        en,
+                        "macOS nepovolil novou obrazovku. Vyber existující.",
+                        "macOS refused a new display. Choose an existing one.",
+                    )
+                    .into(),
+                ));
+                return;
+            }
+            _ => None,
+        };
+        let mut seen = std::time::Instant::now();
         while live.load(SeqCst) {
             let begin = std::time::Instant::now();
-            if let Some(r) = screen {
-                if !monitors().iter().any(|a| {
-                    (a.left, a.top, a.right, a.bottom) == (r.left, r.top, r.right, r.bottom)
-                }) {
-                    let _ = events.try_send(Event::Error("Display disconnected".into()));
-                    break;
-                }
-                let Ok(img) = vision::grab(r, 1440) else {
-                    let _ = events.try_send(Event::Error("Display unavailable".into()));
-                    break;
+            if let Some(id) = id {
+                // Found again for each picture: the display can move or change its resolution.
+                let Some(img) = mac::displays()
+                    .iter()
+                    .find(|d| d.id == id)
+                    .and_then(|d| mac::grab(id, d.rect, 1440, true))
+                else {
+                    // A new display or resolution takes a moment.
+                    if seen.elapsed() > Duration::from_secs(5) {
+                        let _ = events.try_send(Event::Error("Display unavailable".into()));
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                    continue;
                 };
+                seen = std::time::Instant::now();
+                let img = image::DynamicImage::ImageRgba8(img).into_rgb8();
                 if previous.as_ref() == Some(&img) {
                     thread::sleep(Duration::from_millis(50));
                     continue;
@@ -210,7 +246,7 @@ impl Link {
         ctx: Context,
         mode: &str,
         ip: &str,
-        screen: Option<RECT>,
+        screen: Option<Screen>,
         en: bool,
         player: Option<voice::Player>,
         bookmark: &str,
@@ -313,7 +349,7 @@ impl Link {
                         });
                     }
                     if matches!(mode.as_str(), "second" | "clipboard") {
-                        stream_desktop(active.clone(), to_node.clone(), screen, send.clone());
+                        stream_desktop(active.clone(), to_node.clone(), screen, en, send.clone());
                     }
                 }
                 if ready {
@@ -566,8 +602,8 @@ impl Panel {
                 "Streams all audio from your default Mac output. Tap Play on your phone.",
             ),
             "second" => t(
-                "Sdílí vybraný monitor. Pro rozšíření plochy vyber druhou obrazovku už přidanou v macOS.",
-                "Streams one display. To extend your desktop, select a second display already added in macOS.",
+                "Nová obrazovka přibude v macOS po připojení telefonu a s odpojením zmizí. Polohu a rozlišení změníš v Nastavení systému → Monitory.",
+                "The new display appears in macOS once the phone connects and goes away with it. Arrange it in System Settings → Displays.",
             ),
             "wifimic" => t(
                 "Mikrofon telefonu → výstup na Macu",
@@ -731,15 +767,21 @@ impl Panel {
         }
         let mut monitor = None;
         if mode == "second" {
-            let screens = vision::screens(en);
+            let mut screens = display::monitors();
+            screens.insert(0, ("new".into(), t("Nová obrazovka", "New display").into()));
             if !screens.iter().any(|(id, _)| id == &settings.display) {
-                settings.display = "0".into();
+                settings.display = "new".into();
             }
             let r = row(ui);
             controls::combo(ui, r, "screen", "", &mut settings.display, &screens);
-            monitor = monitors()
-                .get(settings.display.parse::<usize>().unwrap_or_default())
-                .copied();
+            monitor = if settings.display == "new" {
+                Some(Screen::New)
+            } else {
+                mac::displays()
+                    .iter()
+                    .find(|d| d.uuid == settings.display)
+                    .map(|d| Screen::Existing(d.id))
+            };
         }
         let output_ready = mode != "wifimic"
             || voice.mobile_setup(ui, en, real, &mut settings.output, &mut settings.gain);
@@ -904,6 +946,27 @@ fn allowed_controls_only() {
         actions(&json!({"k":"move","x":4000,"y":-600})),
         [Action::Move(300, -300)]
     );
+}
+
+#[test]
+#[ignore = "Adds a real display for a few seconds"]
+fn a_new_display_reaches_the_phone() {
+    assert!(mac::allowed(mac::Permission::Screen, false), "no Screen Recording permission");
+    let before = mac::displays().len();
+    let live = Arc::new(AtomicBool::new(true));
+    let (tx, frames) = mpsc::sync_channel(3);
+    let (send, events) = mpsc::sync_channel(8);
+    stream_desktop(live.clone(), tx, Some(Screen::New), true, send);
+    let frame = frames.recv_timeout(Duration::from_secs(8)).unwrap();
+    assert!(events.try_recv().is_err());
+    assert_eq!(mac::displays().len(), before + 1);
+    let jpeg = B64.decode(frame["frame"].as_str().unwrap()).unwrap();
+    let img = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+    println!("{:?}", img.dimensions());
+    assert!(img.pixels().any(|p| p.0.iter().any(|v| *v > 40)), "black picture");
+    live.store(false, SeqCst);
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(mac::displays().len(), before);
 }
 
 #[test]

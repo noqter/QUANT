@@ -1,13 +1,14 @@
 <!doctype html>
 <html lang="__LANG__"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>QUANT</title>
+<title>QUANT</title><meta name="theme-color" content="#0d0d11">
+<link rel="icon" href="__ICON__"><link rel="apple-touch-icon" href="__ICON__">
 <style>
 *{box-sizing:border-box}body{margin:auto;max-width:680px;background:#0d0d11;color:white;font:16px system-ui;padding:20px}
 header,.row{display:flex;align-items:center;gap:8px;justify-content:space-between}b{color:#61e5b2}h1{font-size:24px;margin-top:30px}
 button,textarea,#pad{font:inherit;border:1px solid #35353e;background:#1b1b22;color:white;border-radius:13px;width:100%;margin:6px 0;padding:13px}
-button{font-weight:600;touch-action:manipulation;cursor:pointer}header button{width:auto}button:active,.primary{background:#68eabe;color:#0c1a14}button:disabled{opacity:.55}
+button{font-weight:600;touch-action:manipulation;cursor:pointer}header button{width:auto}header strong{display:flex;align-items:center;gap:10px}header img{width:34px;border-radius:9px}button:active,.primary{background:#68eabe;color:#0c1a14}button:disabled{opacity:.55}
 #status{color:#afafbd;word-break:break-word}#code{font:bold 36px monospace;letter-spacing:6px}#pad{height:36vh;touch-action:none;user-select:none;display:grid;place-items:center;background:radial-gradient(#30303c 1px,transparent 1px) 0 0/14px 14px}
-video,img{object-fit:contain;max-height:54vh;width:100%;border-radius:12px;background:black}img:fullscreen{max-height:100vh}
+video,canvas{object-fit:contain;max-height:54vh;width:100%;border-radius:12px;background:black}canvas:fullscreen{max-height:100vh}#film{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 textarea{resize:vertical;min-height:84px} [hidden]{display:none!important}
 #keys{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
 #keys button{display:grid;place-items:center;min-height:96px;align-content:center;gap:8px;margin:0;padding:8px 3px;overflow-wrap:anywhere;font-size:14px}
@@ -57,7 +58,7 @@ body:has(#main:not([hidden]) #media:not([hidden]) video:not([hidden])){
 }
 }
 </style>
-<header><strong>✥ &nbsp;QUANT</strong><button id="end"></button></header>
+<header><strong><img src="__ICON__" alt="">QUANT</strong><button id="end"></button></header>
 <h1 id="title"></h1><p id="status"></p><b id="code"></b><main hidden id="main">
 <section id="touchpad"><div id="pad">Touchpad</div><div class="row"><button data-k="left">L</button><button data-k="up">↑</button><button data-k="down">↓</button><button data-k="right">R</button></div>
 <div class="row"><button data-k="prev">⏮</button><button data-k="play">⏯</button><button data-k="next">⏭</button><button data-k="less">−</button><button data-k="more">+</button></div>
@@ -66,7 +67,7 @@ body:has(#main:not([hidden]) #media:not([hidden]) video:not([hidden])){
 <textarea id="paste" maxlength="16000"></textarea><button id="send"></button></section>
 <section id="deck"><h2 id="profile"></h2><div id="keys"></div><p id="feedback" role="status"></p></section>
 <section id="speaker"><button class="primary" id="listen"></button></section>
-<section id="second"><img id="display" alt=""><button id="full"></button></section>
+<section id="second"><canvas id="display"></canvas><video muted playsinline id="film"></video><button id="full"></button></section>
 <section id="media"><video autoplay muted playsinline id="camera"></video><div id="quality">
 <button data-size="0" class="primary">Auto</button><button data-size="640">360p</button><button data-size="960">540p</button><button data-size="1280">720p</button><button data-size="1920">1080p</button>
 </div><button class="primary" id="run"></button><button id="flip"></button></section>
@@ -105,7 +106,7 @@ function halt(){
 function end(){
   if(!alive)return;
   alive=false;halt();el('main').hidden=true;el('end').disabled=true;el('code').textContent='';
-  el('text').value='';el('display').removeAttribute('src');statusLine(reusable?t('Odpojeno. Spusť párování v QUANT, stránka se připojí sama.','Disconnected. Start pairing in QUANT, this page reconnects by itself.'):t('Odpojeno. Vytvoř nový QR kód v QUANT.','Disconnected. Create a new code in QUANT.'));
+  el('text').value='';el('display').width=0;if(film.webkitDisplayingFullscreen)film.webkitExitFullscreen();film.srcObject=null;statusLine(reusable?t('Odpojeno. Spusť párování v QUANT, stránka se připojí sama.','Disconnected. Start pairing in QUANT, this page reconnects by itself.'):t('Odpojeno. Vytvoř nový QR kód v QUANT.','Disconnected. Create a new code in QUANT.'));
   if(reusable)again();
 }
 // The phone shows this tab again when the same link is opened, without loading it.
@@ -171,7 +172,19 @@ async function connect(){
     revision=r.headers.get('X-Revision')||revision;
     if(r.status===204)continue;
     if(mode==='clipboard'){const text=await r.text();if(el('text').value!==text)el('text').value=text}
-    else{const url=URL.createObjectURL(await r.blob()),img=el('display'),old=img.src;img.src=url;await img.decode().catch(()=>{});URL.revokeObjectURL(old)}
+    else{
+      // An <img> goes black in Safari while the next picture loads. The canvas keeps the last one until this is decoded.
+      const image=await createImageBitmap(await r.blob()).catch(()=>null),view=el('display');
+      if(!image)continue;
+      if(!alive)return image.close();
+      if(view.width!==image.width||view.height!==image.height){view.width=image.width;view.height=image.height}
+      view.getContext('2d').drawImage(image,0,0);image.close();
+      if(!view.requestFullscreen&&view.captureStream&&!film.srcObject){
+        film.srcObject=view.captureStream();film.play().catch(()=>{});
+        // A tap in the full screen or leaving it pauses the video. A live picture must go on.
+        film.addEventListener('pause',()=>film.play().catch(()=>{}))
+      }
+    }
   }
 }
 el('copy').textContent=t('Kopírovat v telefonu','Copy on phone');
@@ -180,7 +193,14 @@ el('send').textContent=t('Do schránky Macu','Send to Mac clipboard');
 el('paste').placeholder=t('Vlož text do tohoto pole','Paste text here');
 el('send').onclick=()=>request('put',el('paste').value).then(()=>{el('paste').value=''}).catch(end);
 el('full').textContent=t('Celá obrazovka','Full screen');
-el('full').onclick=()=>{const img=el('display');if(img.requestFullscreen)img.requestFullscreen();else img.style='position:fixed;inset:0;height:100%;max-height:100%;z-index:5'};
+// Browsers on an iPhone only take a video over the whole screen, so a hidden one plays the canvas.
+const film=el('film');
+el('full').onclick=()=>{
+  const view=el('display');
+  if(view.requestFullscreen)return view.requestFullscreen();
+  try{film.play().catch(()=>{});film.webkitEnterFullscreen()}
+  catch{view.style='position:fixed;inset:0;height:100%;max-height:100%;z-index:5'}
+};
 el('display').onclick=()=>el('display').removeAttribute('style');
 let seq=Promise.resolve(),dx=0,dy=0,start,x,y,dist,moving=false;
 function input(k,extra={}){seq=seq.then(()=>{if(alive)return request('put',JSON.stringify({k,...extra}))}).catch(end);return seq}

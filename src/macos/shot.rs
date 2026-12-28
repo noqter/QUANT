@@ -65,7 +65,7 @@ fn freeze() -> Result<Frozen> {
     let images: Vec<_> = std::thread::scope(|s| {
         let work: Vec<_> = displays
             .iter()
-            .map(|d| s.spawn(|| mac::grab(d.id, d.rect, d.width.max(d.height))))
+            .map(|d| s.spawn(|| mac::grab(d.id, d.rect, d.width.max(d.height), false)))
             .collect();
         work.into_iter().map(|w| w.join().ok().flatten()).collect()
     });

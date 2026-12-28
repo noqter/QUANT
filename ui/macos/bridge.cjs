@@ -46,7 +46,7 @@ const limits = { deck:512, portal:0, speaker:0,  wificam:640000, wifimic:16384, 
 function head(res, status, type){
   res.writeHead(status, {'Content-Type':type, 'Cache-Control':'no-store', 'Referrer-Policy':'no-referrer',
     'X-Content-Type-Options':'nosniff', 'X-Frame-Options':'DENY',
-    'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src 'self' blob:; media-src blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"});
+    'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src 'self' blob: data:; media-src blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"});
 }
 function reply(res, status, data='', type='text/plain; charset=utf-8'){
   head(res,status,type);res.end(data);

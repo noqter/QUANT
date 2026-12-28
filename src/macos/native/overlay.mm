@@ -299,7 +299,7 @@ static SCShareableContent *shareable(void) {
 }
 // RGBA pixels of an area on one display, scaled down so that no side is over
 // `limit`. Call it from a worker thread.
-extern "C" uint8_t *qm_grab(uint32_t id, QmRect area, int limit, int *w, int *h) {
+extern "C" uint8_t *qm_grab(uint32_t id, QmRect area, int limit, bool cursor, int *w, int *h) {
     @autoreleasepool {
         static NSLock *lock = [NSLock new];
         static NSMutableDictionary<NSNumber *, SCContentFilter *> *filters;
@@ -322,7 +322,7 @@ extern "C" uint8_t *qm_grab(uint32_t id, QmRect area, int limit, int *w, int *h)
         cfg.sourceRect = part;
         cfg.width = MAX(1, (size_t)lround(part.size.width * scale));
         cfg.height = MAX(1, (size_t)lround(part.size.height * scale));
-        cfg.showsCursor = NO;
+        cfg.showsCursor = cursor;
         cfg.colorSpaceName = kCGColorSpaceSRGB;
         __block CGImageRef image = nullptr;
         dispatch_semaphore_t ready = dispatch_semaphore_create(0);

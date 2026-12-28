@@ -123,7 +123,8 @@ The local feed stays MJPEG at the received resolution for both codecs.
 - Restore needs PhotoRec and cannot read the system disk.
 - Vibrance and extra saturation are not available on every Mac. The tool says so.
 - AI voices need [w-okada](https://github.com/w-okada/voice-changer), as on Windows.
-- Virtual Display shows an existing monitor on the phone. It does not add one.
+- Virtual Display adds its monitor with a private macOS class. If a macOS update
+  removes it, only existing monitors can be shown on the phone.
 
 ## Source layout
 

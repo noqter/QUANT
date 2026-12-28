@@ -117,7 +117,9 @@ unsafe extern "C" {
     fn qm_cover_show(done: extern "C" fn(Data, *const c_char), data: Data);
     fn qm_pick_open(ids: *const u32, pixels: *const *const u8, sizes: *const c_int, count: c_int, accent: u32, report: extern "C" fn(Data, c_int, f64, f64, c_int, *mut RawPick), data: Data) -> Data;
     fn qm_pick_close(h: Data);
-    fn qm_grab(id: u32, area: RECT, limit: c_int, w: *mut c_int, h: *mut c_int) -> *mut u8;
+    fn qm_display_add(id: *mut u32) -> Data;
+    fn qm_display_remove(display: Data);
+    fn qm_grab(id: u32, area: RECT, limit: c_int, cursor: bool, w: *mut c_int, h: *mut c_int) -> *mut u8;
     fn qm_free(p: *mut c_void);
     fn qm_foreground(rgba: *const u8, w: c_int, h: c_int, error: *mut *mut c_char) -> *mut u8;
     fn qm_ocr(rgba: *const u8, w: c_int, h: c_int, lang: *const c_char, error: *mut *mut c_char) -> *mut c_char;
@@ -609,11 +611,30 @@ pub fn cover_active() -> bool {
 }
 /// A picture of an area on one display, its longer side at most `limit` pixels.
 /// Takes tens of milliseconds, so call it from a worker thread.
-pub fn grab(display: u32, area: RECT, limit: u32) -> Option<image::RgbaImage> {
+pub fn grab(display: u32, area: RECT, limit: u32, cursor: bool) -> Option<image::RgbaImage> {
     let (mut w, mut h) = (0, 0);
-    let data = unsafe { qm_grab(display, area, limit as _, &mut w, &mut h) };
+    let data = unsafe { qm_grab(display, area, limit as _, cursor, &mut w, &mut h) };
     let bytes = take_bytes(data, w as usize * h as usize * 4)?;
     image::RgbaImage::from_raw(w as _, h as _, bytes)
+}
+
+/// An extra display that macOS treats like a connected monitor. Dropping it unplugs it.
+pub struct VirtualDisplay {
+    pub id: u32,
+    raw: Data,
+}
+unsafe impl Send for VirtualDisplay {}
+impl VirtualDisplay {
+    pub fn new() -> Option<Self> {
+        let mut id = 0;
+        let raw = unsafe { qm_display_add(&mut id) };
+        (!raw.is_null()).then_some(Self { id, raw })
+    }
+}
+impl Drop for VirtualDisplay {
+    fn drop(&mut self) {
+        unsafe { qm_display_remove(self.raw) }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -676,6 +697,19 @@ pub fn pick(screens: &[(u32, &image::RgbaImage)], accent: u32, event: impl FnMut
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "Adds a real display for a second"]
+    fn a_virtual_display_comes_and_goes() {
+        let count = displays().len();
+        let added = VirtualDisplay::new().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        // No scale here: without the event loop of an app macOS does not tell the new mode.
+        let all = displays();
+        assert!(all.len() == count + 1 && all.iter().any(|d| d.id == added.id));
+        drop(added);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert_eq!(displays().len(), count);
+    }
     #[test]
     fn displays_and_processes_are_listed() {
         let all = displays();
