@@ -421,6 +421,8 @@ struct App {
     searching: bool,
     /// The search that led to the open tool. Leaving the tool shows it again.
     found: String,
+    /// Favorites were the last list on screen, so tools close back to them.
+    from_favorites: bool,
     items: Vec<V>,
     icons: HashMap<String, TextureHandle>,
     deps: std::collections::BTreeMap<&'static str, Vec<&'static str>>,
@@ -510,6 +512,7 @@ impl App {
             search: String::new(),
             searching: false,
             found: String::new(),
+            from_favorites: false,
             notice: String::new(),
             tool: Default::default(),
             tabs: Default::default(),

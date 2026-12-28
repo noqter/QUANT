@@ -29,6 +29,8 @@ pub(super) fn mock() -> App {
         searching: false,
         #[cfg(target_os = "macos")]
         found: String::new(),
+        #[cfg(target_os = "macos")]
+        from_favorites: false,
         notice: String::new(),
         rescue: Default::default(),
         limiter: Default::default(),
@@ -692,6 +694,21 @@ fn stale_window_cannot_restart_monitor_capture() {
     assert!(!app.a.hub.active());
 }
 
+#[test]
+#[cfg(target_os = "macos")]
+fn a_tool_closes_to_the_list_it_was_opened_from() {
+    let mut a = mock();
+    for list in ["favorites", "tools"] {
+        a.go(list);
+        a.open_tool(0);
+        a.go_back();
+        assert_eq!(a.page, list);
+    }
+    // Leaving the favorites themselves still leads to the tools.
+    a.go("favorites");
+    a.go_back();
+    assert_eq!(a.page, "tools");
+}
 #[test]
 fn search_input_navigation_and_clear() {
     use eframe::egui::Event as E;

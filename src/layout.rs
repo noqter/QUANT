@@ -487,10 +487,13 @@ impl App {
             self.found = found;
         }
     }
-    /// To the tools, or back to the search that found this one.
-    fn go_back(&mut self) {
+    /// To the list or the search that led here.
+    pub(super) fn go_back(&mut self) {
         #[cfg(target_os = "macos")]
         let found = std::mem::take(&mut self.found);
+        #[cfg(target_os = "macos")]
+        self.go(if self.from_favorites && self.page != "favorites" { "favorites" } else { "tools" });
+        #[cfg(not(target_os = "macos"))]
         self.go("tools");
         #[cfg(target_os = "macos")]
         if !found.is_empty() {
@@ -618,6 +621,10 @@ impl App {
         }
         if !matches!(id, "tools" | "favorites") {
             self.tabs.adding = false;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(id, "tools" | "favorites") {
+            self.from_favorites = id == "favorites";
         }
         self.sorter.leave();
         self.phone.leave();
