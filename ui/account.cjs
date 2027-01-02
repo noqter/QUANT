@@ -130,6 +130,10 @@ async function models(service,key,request) {
     const known=/^~?(anthropic|openai|x-ai|google|deepseek|mistralai|qwen)\//;
     ids=['openrouter/auto',...newest((await list('https://openrouter.ai/api/v1/models')).filter(m=>known.test(m.id)&&m.supported_parameters?.includes('tools')))];
   }
+  if(service==='aiapi') {
+    ids=(await list('https://api.aiapi.network/v1/models')).filter(m=>m.type==='text'&&m.features?.includes('tools')).map(m=>m.id);
+    ids.sort((a,b)=>(b==='glm-5.3-flash')-(a==='glm-5.3-flash'));
+  }
   if(!ids.length)fail('empty');
   return ids.map(String).slice(0,80);
 }

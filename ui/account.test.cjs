@@ -80,5 +80,6 @@ test('Lists only models that can chat',async()=>{
   assert.deepEqual(await list('claude',{data:[{id:'claude-opus-1'},{id:'claude-sonnet-1'}]}),['claude-sonnet-1','claude-opus-1']);
   assert.deepEqual(await list('openai',{data:[{id:'gpt-1',created:1},{id:'gpt-2',created:2},{id:'gpt-2-audio',created:3},{id:'dall-e',created:4}]}),['gpt-2','gpt-1']);
   assert.deepEqual(await list('openrouter',{data:[{id:'x-ai/grok',supported_parameters:['tools']},{id:'openai/old',supported_parameters:[]}]}),['openrouter/auto','x-ai/grok']);
+  assert.deepEqual(await list('aiapi',{data:[{id:'gpt-a',type:'text',features:['tools']},{id:'glm-5.3-flash',type:'text',features:['tools']},{id:'plain',type:'text',features:[]},{id:'picture',type:'image'}]}),['glm-5.3-flash','gpt-a']);
   await assert.rejects(list('grok',{data:[]}),{message:'empty'});
 });

@@ -23,13 +23,14 @@ pub struct Service {
 const fn service(id: &'static str, name: &'static str, kind: &'static str, url: &'static str, page: &'static str) -> Service {
     Service { id, name, kind, url, page }
 }
-pub const SERVICES: [Service; 6] = [
+pub const SERVICES: [Service; 7] = [
     service("chatgpt", "ChatGPT", "chatgpt", "", ""),
     service("claude", "Claude", "claude", "", "https://platform.claude.com/settings/keys"),
     service("grok", "Grok", "chat", "https://api.x.ai/v1", "https://console.x.ai"),
     service("gemini", "Gemini", "chat", "https://generativelanguage.googleapis.com/v1beta/openai", "https://aistudio.google.com/apikey"),
     service("openrouter", "OpenRouter", "chat", "https://openrouter.ai/api/v1", ""),
     service("openai", "OpenAI API", "chat", "https://api.openai.com/v1", "https://platform.openai.com/api-keys"),
+    service("aiapi", "AI API (aiapi.network)", "chat", "https://api.aiapi.network/v1", "https://aiapi.network/keys"),
 ];
 pub fn find(id: &str) -> Option<&'static Service> {
     SERVICES.iter().find(|s| s.id == id)
